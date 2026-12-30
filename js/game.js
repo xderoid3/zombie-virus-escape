@@ -1587,6 +1587,15 @@ function pulseEnergy() {
 }
 function pulseHp() { if (dom.hpHolder) { dom.hpHolder.classList.remove('pop'); void dom.hpHolder.offsetWidth; dom.hpHolder.classList.add('pop'); } }
 
+function adaptKeys(t) {
+  if (!UI.touch || !t) return t;
+  return String(t)
+    .replace(/按 E 或右下角大按钮/g, '点右下角大按钮')
+    .replace(/按 E/g, '点互动键')
+    .replace(/按 R/g, '点气溶胶键')
+    .replace(/按 F/g, '点脱离键')
+    .replace(/按 B\/Tab|按 B/g, '点「进化」');
+}
 function updatePromptAndAction() {
   if (!dom.promptBox && !dom.actionText) return;
   const ctx = getContext();
@@ -1595,7 +1604,7 @@ function updatePromptAndAction() {
   if (pKey !== UI.lastActionKey) {
     UI.lastActionKey = pKey;
     if (dom.actionText) {
-      dom.actionText.innerHTML = '<b>E</b> <span>' + escapeHtml(ctx.prompt) + '</span>';
+      dom.actionText.innerHTML = UI.touch ? '<span>' + escapeHtml(adaptKeys(ctx.prompt)) + '</span>' : ('<b>E</b> <span>' + escapeHtml(ctx.prompt) + '</span>');
       dom.actionText.classList.toggle('disabled', !ctx.enabled);
       dom.actionText.classList.toggle('urgent', !!ctx.urgent);
     }
@@ -1608,7 +1617,7 @@ function updatePromptAndAction() {
     if (dom.btnDetach) dom.btnDetach.classList.toggle('hidden', !attached);
   }
   const g = buildGuide(ctx);
-  if (g !== UI.lastGuide) { UI.lastGuide = g; if (dom.guideText) dom.guideText.textContent = g; }
+  if (g !== UI.lastGuide) { UI.lastGuide = g; if (dom.guideText) dom.guideText.textContent = adaptKeys(g); }
 }
 
 function updateHUD() {
@@ -1694,7 +1703,7 @@ function updateHUD() {
 
 function showBanner(title, sub, type, ms) {
   if (!dom.banner) return;
-  dom.bannerTitle.textContent = title; dom.bannerSub.textContent = sub || '';
+  dom.bannerTitle.textContent = adaptKeys(title); dom.bannerSub.textContent = adaptKeys(sub || '');
   dom.banner.classList.remove('hidden'); dom.banner.classList.toggle('info', type === 'info');
   if (bannerTimeout) clearTimeout(bannerTimeout);
   bannerTimeout = setTimeout(() => { dom.banner.classList.add('hidden'); bannerTimeout = null; }, ms || 3000);
@@ -1704,6 +1713,7 @@ function hideBanner() {
   if (dom.banner) dom.banner.classList.add('hidden');
 }
 function toast(text, cls) {
+  text = adaptKeys(text);
   if (!dom.toasts) return;
   const now = performance.now();
   if (toastLast[text] && now - toastLast[text] < 1100) return;
