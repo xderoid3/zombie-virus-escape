@@ -20,6 +20,7 @@ let saveAccumUnpaused = 0;
  * ========================================================================= */
 function cacheDOM() {
   const ids = ['hud', 'hpText', 'hpFill', 'dnaText', 'altText', 'coordText', 'saveLine', 'expFill', 'expText', 'obj1', 'obj2', 'obj3',
+    'cureFill', 'cureText', 'countryText', 'btnTeleport', 'teleLabel', 'btnSpeed', 'speedLabel', 'modeEndless', 'endlessBest',
     'escapeBtn', 'escapeBtnSub', 'infText', 'zomText', 'srcText', 'btnEvolve', 'evolveDot', 'btnHelp', 'toasts', 'banner', 'bannerTitle', 'bannerSub',
     'envTag', 'guideText', 'actionText', 'btnAct', 'btnActMain', 'btnActSub', 'btnAerosol', 'btnDetach', 'btnUp', 'btnDown', 'joyBase', 'joyKnob', 'joyZone',
     'fxHurt', 'screenStart', 'btnStart', 'btnStartLabel', 'btnContinue', 'savePreview', 'modeParasitic', 'modeFree', 'btnHelpStart',
@@ -32,6 +33,8 @@ function cacheDOM() {
   dom.btnAirSmall = dom.btnAerosol ? dom.btnAerosol.querySelector('small') : null;
   dom.hpHolder = dom.hpFill ? dom.hpFill.parentElement : null;
   dom.expHolder = dom.expFill ? dom.expFill.parentElement : null;
+  dom.cureHolder = dom.cureFill ? dom.cureFill.parentElement : null;
+  dom.cureRow = dom.cureHolder ? dom.cureHolder.parentElement : null;
   dom.dnaChip = dom.dnaText ? dom.dnaText.closest('.chip') : null;
 }
 
@@ -63,6 +66,8 @@ function boot() {
       W.camSnap = true; W.camHit = 1;
       refreshChunks(x, z, true); loadAreaNow(x, z, 2); processChunkQueue(30);
     },
+    doTeleport, cycleSpeed, setSpeed(v) { S.speed = v; updateHUD(true); return S.speed; },
+    endlessWave, cureRate: cureRatePerSec, regionAt, chunkInfo, playerBlockedAt, roofClampY,
     attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
     attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
     state() {
@@ -72,7 +77,14 @@ function boot() {
         exp: +S.exposure.toFixed(1), loaded: W.chunks.size, humans: W.humans.length, animals: W.animals.length,
         sources: W.sources.length, towers: W.towers.length, drones: W.drones.length, up: Object.assign({}, S.evolutions),
         escaped: S.hasEscaped, time: +S.time.toFixed(1), paused: S.paused, evolveOpen: UI.evolveOpen, endOpen: UI.endOpen,
-        rub: S.rubEvent ? +S.rubEvent.timer.toFixed(2) : null, attached: !!(W.attachHost && W.attachHost.alive)
+        rub: S.rubEvent ? +S.rubEvent.timer.toFixed(2) : null, attached: !!(W.attachHost && W.attachHost.alive),
+        cure: +(S.cure || 0).toFixed(1), medicsPool: S.medicsPool, country: S.curOcean ? '公海' : (S.curCountry || null),
+        curCountryId: S.curCountryId, ocean: !!S.curOcean, teleCD: +(S.teleportCooldown || 0).toFixed(1), speed: S.speed,
+        endless: !!S.endless, indoor: !!(S.indoors && S.indoors.house), wave: endlessWave(),
+        fled: S.stats.fled || 0, cured: S.stats.cured || 0, visited: Object.keys(S.visited || {}).length, stats: Object.assign({}, S.stats),
+        medicsHere: W.humans.filter(h => h.alive && h.state === 'sus' && h.kind === 'medic').length,
+        indoorHumans: W.humans.filter(h => h.alive && h.indoor).length,
+        housesLoaded: (() => { let n = 0; for (const ch of W.chunks.values()) n += ch.info.houses.length; return n; })()
       };
     }
   };
@@ -115,7 +127,10 @@ function makeSaveObject() {
     attachedPos: (S.mode === 'parasitic' && S.sporeState === 'attached' && W.attachHost) ? [+W.attachHost.x.toFixed(1), +W.attachHost.z.toFixed(1)] : null,
     player: [+P.x.toFixed(2), +P.y.toFixed(2), +P.z.toFixed(2)],
     camYaw: +S.camYaw.toFixed(3), camPitch: +S.camPitch.toFixed(3), camDist: +S.camDist.toFixed(2),
-    stats: S.stats, droneCooldown: +S.droneCooldown.toFixed(1), hasEscaped: !!S.hasEscaped, chunkMem: S.chunkMem
+    stats: S.stats, droneCooldown: +S.droneCooldown.toFixed(1), hasEscaped: !!S.hasEscaped, chunkMem: S.chunkMem,
+    endless: !!S.endless, cure: +S.cure.toFixed(2), medicsPool: S.medicsPool | 0, teleportCooldown: +S.teleportCooldown.toFixed(1),
+    speed: S.speed || 1, countryInf: S.countryInf, visited: S.visited, curCountry: S.curCountry, curCountryId: S.curCountryId, curOcean: !!S.curOcean,
+    lastCountryId: S.lastCountryId || null
   };
 }
 function saveGame() {
@@ -142,11 +157,37 @@ function updateSaveLine() {
   const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0'), ss = String(d.getSeconds()).padStart(2, '0');
   dom.saveLine.textContent = (storageOK ? '💾 已自动存档 ' : '💾 会话内存存档 ') + hh + ':' + mm + ':' + ss;
 }
+let memBest = null;
+function readEndlessBest() {
+  try {
+    const raw = window.localStorage.getItem(ENDLESS_KEY);
+    if (raw) { const o = JSON.parse(raw); if (o && typeof o.time === 'number') return o; }
+  } catch (e) { /* ignore */ }
+  return memBest;
+}
+function finishEndlessBest() {
+  if (!S.endless) return '';
+  const best = readEndlessBest();
+  const cur = { time: +S.time.toFixed(1), inf: S.infectedTotal | 0, wave: endlessWave(), countries: S.stats.countries || 1 };
+  let isNew = false;
+  if (!best || cur.time > best.time) {
+    isNew = true; memBest = cur;
+    try { window.localStorage.setItem(ENDLESS_KEY, JSON.stringify(cur)); } catch (e) { /* ignore */ }
+  }
+  const b = isNew ? cur : best;
+  return '<div class="end-route best-line">' + (isNew ? '🏆 <b>新纪录！</b> ' : '本机最佳纪录：') + '存活 ' + fmtTime(b.time) + ' · 累计感染 ' + b.inf + ' · 警报 Lv.' + (b.wave || 1) + '</div>';
+}
 function refreshStartUI() {
   const sv = readSave();
   if (dom.modeParasitic) dom.modeParasitic.classList.toggle('selected', UI.selMode === 'parasitic');
   if (dom.modeFree) dom.modeFree.classList.toggle('selected', UI.selMode === 'free');
-  if (dom.btnStartLabel) dom.btnStartLabel.textContent = '以「' + (UI.selMode === 'parasitic' ? '寄生型' : '自由型') + '」开始';
+  if (dom.modeEndless) dom.modeEndless.classList.toggle('selected', UI.selMode === 'endless');
+  const modeName = UI.selMode === 'parasitic' ? '寄生型' : UI.selMode === 'endless' ? '无尽模式' : '自由型';
+  if (dom.btnStartLabel) dom.btnStartLabel.textContent = '以「' + modeName + '」开始';
+  if (dom.endlessBest) {
+    const eb = readEndlessBest();
+    dom.endlessBest.textContent = eb ? ('🏆 最佳：存活 ' + fmtTime(eb.time) + ' · 感染 ' + eb.inf) : '最佳：暂无纪录';
+  }
   if (dom.btnContinue) dom.btnContinue.disabled = !sv;
   if (dom.savePreview) {
     if (sv) {
@@ -154,8 +195,9 @@ function refreshStartUI() {
       const ds = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
       let lv = 0; const n = sv.infectedTotal || 0;
       lv = n >= 100 ? 5 : n >= 60 ? 4 : n >= 30 ? 3 : n >= 20 ? 2 : n >= 10 ? 1 : 0;
-      dom.savePreview.innerHTML = '💾 本地存档：<b>' + (sv.mode === 'parasitic' ? '寄生型' : '自由型') + '</b> · 累计感染 <b>' + n + '</b> 人 · 暴发 Lv.' + lv +
-        ' · 存活 ' + fmtTime(sv.time || 0) + (sv.hasEscaped ? ' · 已逃逸' : '') + ' <span style="opacity:.65">（' + ds + '）</span>';
+      const svModeName = sv.mode === 'parasitic' ? '寄生型' : sv.endless ? '无尽模式' : '自由型';
+      dom.savePreview.innerHTML = '💾 本地存档：<b>' + svModeName + '</b> · 累计感染 <b>' + n + '</b> 人 · 暴发 Lv.' + lv +
+        ' · 存活 ' + fmtTime(sv.time || 0) + (sv.hasEscaped ? ' · 已逃逸' : '') + (sv.cure ? ' · 解药 ' + Math.round(sv.cure) + '%' : '') + ' <span style="opacity:.65">（' + ds + '）</span>';
     } else {
       dom.savePreview.innerHTML = storageOK
         ? '还没有本地存档，开始后每 4 秒自动保存。'
@@ -172,6 +214,9 @@ function enterAttract() {
   S.evolutions = {}; S.stats = makeStats(); S.chunkMem = {}; S.savedAt = 0;
   S.infectedTotal = 0; S.zombiesTotal = 0; S.energy = 10; S.activity = 100; S.exposure = 0; S.exposureDelay = 0;
   S.sporeState = 'seeking'; S.rubEvent = null; S.hasEscaped = false; S.droneCooldown = 0;
+  S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
+  S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
+  S.endless = false; S.indoors = null; S.wave = 1;
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z };
   S.camYaw = 0; S.camPitch = 0.34; S.camDist = 12.5;
   W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
@@ -212,10 +257,14 @@ function resetStateForRun(mode, seed) {
   S.chunkMem = {}; S.stats = makeStats();
   S.droneCooldown = 0; S.hasEscaped = false; S.savedAt = 0; S.dnaPity = 0;
   S.actionCooldown = 0; S.airCooldown = 0; S.attachWait = 0; S.rubEvent = null; S.rubCount = 0; S.noDnaWarnAt = -99;
+  S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
+  S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
+  S.endless = false; S.indoors = null; S.wave = 1; S.lastCureToast = -99;
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z }; S.seedId++;
   W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
   W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false; W.lastZombieToastAt = -99; W.lastBirdToastAt = -99; W.lastMoteToast = -99;
   W.attachNextEvent = 2.5; W.lastWaitToast = -99; W.lastAirMiss = -99;
+  W.lastMedicToast = -99; W.lastCureHumanToast = -99; W.lastHideToast = -99; W.lastFledToast = -99; W.lastDoorToast = -99; W.lastOceanToast = -99;
 }
 function showGameUI() {
   if (dom.screenStart) dom.screenStart.classList.remove('active');
@@ -226,7 +275,10 @@ function newGame(mode) {
   hideAllOverlays();
   releaseInputs();
   const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ (Date.now() & 0x7fffffff)) | 0);
-  resetStateForRun(mode, seed);
+  const endless = mode === 'endless';
+  const realMode = endless ? 'free' : (mode === 'parasitic' ? 'parasitic' : 'free');
+  resetStateForRun(realMode, seed);
+  S.endless = endless;
   resetWorldData();
   loadAreaNow(S.player.x, S.player.z, 2);
   refreshChunks(S.player.x, S.player.z, true);
@@ -240,7 +292,9 @@ function newGame(mode) {
   // 开场特效与引导
   spawnRing(S.player.x, Math.max(terrainHeight(S.player.x, S.player.z) + 0.4, 0.4), S.player.z, mode === 'parasitic' ? '#ff6b9a' : '#ffb24d', 7, 0.8);
   burstSparks(S.player.x, S.player.y, S.player.z, mode === 'parasitic' ? '#ff8ab5' : '#ffb24d', 20, 4.5, 0.8, -0.3);
-  if (mode === 'parasitic') {
+  if (endless) {
+    showBanner('♾️ 无尽模式 · 警报 Lv.1', '不设通关结算：人类会研究解药、居民会逃跑，警报越升越高——活多久、感染多少就是分数', 'info', 5000);
+  } else if (realMode === 'parasitic') {
     showBanner('🦠 寄生型 · 找到第一个宿主', '靠近蓝色人类按 E 蹭到手上（被触摸）→ 等宿主揉眼时再按 E 侵入', 'info', 4600);
   } else {
     showBanner('🌫️ 自由型 · 主动出击', '靠近蓝色人类按 E 接触感染；你更耐晒、夜间恢复更快', 'info', 4200);
@@ -289,6 +343,17 @@ function loadGame() {
   }
   S.chunkMem = (sv.chunkMem && typeof sv.chunkMem === 'object') ? sv.chunkMem : {};
   S.hasEscaped = !!sv.hasEscaped;
+  S.endless = !!sv.endless;
+  S.cure = clamp(+sv.cure || 0, 0, 100);
+  S.cureStage = S.cure >= 75 ? 3 : S.cure >= 50 ? 2 : S.cure >= 25 ? 1 : 0;
+  S.medicsPool = Math.max(4, typeof sv.medicsPool === 'number' ? sv.medicsPool : MEDIC_POOL0);
+  S.teleportCooldown = Math.max(0, +sv.teleportCooldown || 0);
+  S.speed = (+sv.speed === 0.25 || +sv.speed === 2) ? +sv.speed : 1;
+  S.countryInf = (sv.countryInf && typeof sv.countryInf === 'object') ? sv.countryInf : {};
+  S.visited = (sv.visited && typeof sv.visited === 'object') ? sv.visited : {};
+  S.curCountry = sv.curCountry || null; S.curCountryId = sv.curCountryId || null; S.curOcean = !!sv.curOcean;
+  S.lastCountryId = sv.lastCountryId || S.curCountryId || null;
+  S.indoors = null;
   S.droneCooldown = Math.max(0, +sv.droneCooldown || 0);
   S.actionCooldown = 0; S.airCooldown = 0; S.attachWait = 0; S.rubEvent = null; S.rubCount = 0;
   const px = +sv.player[0], py = +sv.player[1], pz = +sv.player[2];
@@ -338,6 +403,7 @@ function loadGame() {
   updateHUD(true);
   toast('💾 已读取本地存档 · 继续扩散', 'gold');
   if (S.hasEscaped) toast('🚀 已逃逸存档 · 当前为无尽模式', 'cyan');
+  if (S.endless) toast('♾ 无尽模式 · 警报 Lv.' + endlessWave(), 'cyan');
   return true;
 }
 
@@ -438,6 +504,8 @@ function bindEvents() {
   clickBlur(dom.btnDetach, () => detachHost());
   clickBlur(dom.btnEvolve, () => toggleEvolve());
   clickBlur(dom.btnHelp, () => openHelp());
+  clickBlur(dom.btnTeleport, () => doTeleport());
+  clickBlur(dom.btnSpeed, () => cycleSpeed());
   clickBlur(dom.btnCloseEvolve, () => closeEvolve());
   clickBlur(dom.btnCloseHelp, () => closeHelp());
   clickBlur(dom.escapeBtn, () => doEscape());
@@ -448,10 +516,11 @@ function bindEvents() {
   clickBlur(dom.btnContinueEndless, () => continueEndless());
   clickBlur(dom.btnRestart, () => { closeEnd(); gotoStart(); });
 
-  [dom.modeParasitic, dom.modeFree].forEach(card => {
+  [dom.modeParasitic, dom.modeFree, dom.modeEndless].forEach(card => {
     if (!card) return;
     card.addEventListener('click', () => {
-      UI.selMode = card.dataset.mode === 'free' ? 'free' : 'parasitic';
+      const m = card.dataset.mode;
+      UI.selMode = m === 'free' ? 'free' : m === 'endless' ? 'endless' : 'parasitic';
       refreshStartUI();
     });
   });
@@ -515,6 +584,8 @@ function onKeyDown(e) {
   if (c === 'KeyE') triggerAction();
   else if (c === 'KeyR') tryAerosol();
   else if (c === 'KeyF') detachHost();
+  else if (c === 'KeyT') doTeleport();
+  else if (c === 'KeyX') cycleSpeed();
 }
 
 /* =========================================================================
@@ -525,12 +596,13 @@ function refreshPlayerVisualState() {
   else if (S.mode === 'free') setPlayerVisualColors('#ff8f3d', '#b9ff5c');
   else setPlayerVisualColors('#9dff3a', '#ff4d8d');
 }
+function endlessWave() { return 1 + Math.floor(S.time / 45) + Math.floor(S.infectedTotal / 25); }
 function continueEndless() {
   closeEnd();
   if (S.screen === 'victory' || S.screen === 'dead') S.screen = 'playing';
-  S.paused = false;
+  S.endless = true; S.paused = false;
   lastTime = performance.now();
-  toast('♾ 无尽模式：继续扩散，把病毒带向整片无限世界', 'gold');
+  toast('♾ 无尽模式 · 警报 Lv.' + endlessWave() + '：继续扩散，把病毒带向整片无限世界', 'gold');
   saveGame();
 }
 function closeEnd() {
@@ -546,11 +618,36 @@ function die(reason) {
   if (dom.btnLoadSave) dom.btnLoadSave.classList.toggle('hidden', !sv);
   dom.btnContinueEndless.classList.add('hidden');
   dom.endCard.classList.remove('victory'); dom.endCard.classList.add('death');
-  dom.endIco.textContent = '💀';
-  dom.endKicker.textContent = 'VIRUS TERMINATED';
-  dom.endTitle.textContent = '病毒失活';
-  dom.endSub.textContent = '你在 ' + fmtTime(S.time) + ' 的传播后失活了：' + reason + '。读取自动存档可回到几秒前继续（不会保存死亡状态）。';
-  dom.endStats.innerHTML = buildEndStats(false);
+  if (S.endless) {
+    dom.endIco.textContent = '♾️';
+    dom.endKicker.textContent = 'ENDLESS RUN OVER';
+    dom.endTitle.textContent = '无尽模式 · 病毒失活';
+    dom.endSub.textContent = '你在无尽模式里撑了 ' + fmtTime(S.time) + '（警报 Lv.' + endlessWave() + '），最终' + reason + '。读取自动存档可回到几秒前继续。';
+  } else {
+    dom.endIco.textContent = '💀';
+    dom.endKicker.textContent = 'VIRUS TERMINATED';
+    dom.endTitle.textContent = '病毒失活';
+    dom.endSub.textContent = '你在 ' + fmtTime(S.time) + ' 的传播后失活了：' + reason + '。读取自动存档可回到几秒前继续（不会保存死亡状态）。';
+  }
+  dom.endStats.innerHTML = buildEndStats(false) + finishEndlessBest();
+  UI.endOpen = true;
+  dom.endModal.classList.remove('hidden');
+  hideBanner();
+}
+function cureDefeat() {
+  if (S.screen !== 'playing') return;
+  S.cure = 100; S.screen = 'dead'; S.rubEvent = null;
+  if (W.attachHost) { W.attachHost.attached = false; W.attachHost = null; }
+  releaseInputs();
+  const sv = readSave();
+  if (dom.btnLoadSave) dom.btnLoadSave.classList.toggle('hidden', !sv);
+  dom.btnContinueEndless.classList.add('hidden');
+  dom.endCard.classList.remove('victory'); dom.endCard.classList.add('death');
+  dom.endIco.textContent = '💉';
+  dom.endKicker.textContent = 'CURE COMPLETED';
+  dom.endTitle.textContent = S.endless ? '无尽模式 · 人类研制出解药' : '人类研制出了解药';
+  dom.endSub.textContent = '医护人员完成了全部解药，居民获得免疫，病毒被清除（存活 ' + fmtTime(S.time) + '）。下次先感染白大褂红十字的医护人员拖慢研发，或者早点冲破封锁线！读取自动存档可回到几秒前。';
+  dom.endStats.innerHTML = buildEndStats(false) + finishEndlessBest();
   UI.endOpen = true;
   dom.endModal.classList.remove('hidden');
   hideBanner();
@@ -564,6 +661,16 @@ function doEscape() {
   burstSparks(P.x, P.y, P.z, '#9dff3a', 44, 7.5, 1.4, -0.3);
   spawnRing(P.x, Math.max(P.y - 1.2, 0.4), P.z, '#ffe36a', 42, 1.5);
   spawnRing(P.x, Math.max(P.y - 1.2, 0.4), P.z, '#9dff3a', 26, 1.1);
+  if (S.endless) {
+    // 无尽模式：破界冲击不发结算，只给奖励并把解药危机甩开（首次）
+    if (S.hasEscaped) { toast('已经冲破过封锁线，继续扩散吧', ''); return; }
+    S.hasEscaped = true;
+    if (S.stats.escapedAt === null || S.stats.escapedAt === undefined) S.stats.escapedAt = S.time;
+    S.energy += 15; S.stats.dnaEarned += 15; S.activity = maxActivity();
+    pulseEnergy(); saveGame(); updateHUD(true);
+    showBanner('🚀 破界冲击成功！+15 DNA', '无尽模式继续：世界警报还会继续升级，解药研发也没停', 'info', 3600);
+    return;
+  }
   const first = !S.hasEscaped;
   S.hasEscaped = true;
   if (S.stats.escapedAt === null || S.stats.escapedAt === undefined) S.stats.escapedAt = S.time;
@@ -598,6 +705,7 @@ function buildEndStats(victory) {
     html += box(Math.round(S.stats.maxAlt) + 'm', '最高高度') + box('Lv.' + outbreakLevel(), '暴发等级') + box(totalUpgradeLevels(), '已进化等级');
     html += box(S.stats.waters, '污染水源') + box(S.stats.towers, '入侵信号塔') + box(S.stats.animalsInfected, '感染动物');
   }
+  html += box(S.stats.countries || 1, '踏足国家') + box(S.stats.fled || 0, '居民逃亡') + box(Math.round(S.cure) + '%', '人类解药');
   let routeHtml = '';
   if (victory) {
     routeHtml = '<div class="end-route">传播贡献：接触 ' + routes.contact + ' · 空气 ' + routes.airborne + ' · 水源 ' + routes.water +
@@ -615,6 +723,11 @@ function findNearestHuman(range, state) {
   for (let i = 0; i < W.humans.length; i++) {
     const h = W.humans[i];
     if (h.state !== state) continue;
+    if (h.indoor) {
+      // 躲在屋里的人：只有玩家也进到同一栋房子里面才能碰到
+      const hs = h.chunk && h.chunk.info && h.chunk.info.houses[h.houseIdx];
+      if (!hs || !(P.x > hs.ix0 - 0.3 && P.x < hs.ix1 + 0.3 && P.z > hs.iz0 - 0.3 && P.z < hs.iz1 + 0.3 && P.y < hs.y + hs.h + 0.6)) continue;
+    }
     const dx = P.x - h.x, dy = P.y - (h.y + 1.05), dz = P.z - h.z;
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (d < bd) { bd = d; best = h; }
@@ -625,7 +738,7 @@ function nearestSusHuman(x, z, range, maxDy) {
   let best = null, bd = range * range;
   for (let i = 0; i < W.humans.length; i++) {
     const h = W.humans[i];
-    if (h.state !== 'sus') continue;
+    if (h.state !== 'sus' || h.indoor) continue;
     const dx = h.x - x, dz = h.z - z;
     const d2 = dx * dx + dz * dz;
     if (d2 < bd) { bd = d2; best = h; }
@@ -698,11 +811,11 @@ function getContext() {
   // 正常传播
   const hr = findNearestHuman(touchRange(), 'sus');
   if (hr) {
-    const cost = touchCost(), can = S.energy >= cost;
+    const cost = touchCost(), can = S.energy >= cost, med = hr.h.kind === 'medic';
     ctx.type = 'touch'; ctx.target = hr.h; ctx.enabled = can;
-    ctx.label = can ? '接触感染人类' : 'DNA 不足';
-    ctx.prompt = (can ? '按 E 接触感染人类（' + cost + ' DNA）' : '感染需要 ' + cost + ' DNA') + ' · ' + hr.d.toFixed(1) + 'm';
-    ctx.btn = '感染'; ctx.subBtn = can ? ('耗 ' + cost + ' DNA') : 'DNA 不足';
+    ctx.label = can ? (med ? '感染医护人员' : '接触感染人类') : 'DNA 不足';
+    ctx.prompt = (can ? (med ? '按 E 接触感染医护人员（' + cost + ' DNA · 拖慢解药研发）' : '按 E 接触感染人类（' + cost + ' DNA）') : '感染需要 ' + cost + ' DNA') + ' · ' + hr.d.toFixed(1) + 'm';
+    ctx.btn = med ? '感染医护' : '感染'; ctx.subBtn = can ? ('耗 ' + cost + ' DNA') : 'DNA 不足';
     return ctx;
   }
   if (up('animal') > 0) {
@@ -762,19 +875,23 @@ function buildGuide(ctx) {
     if (S.rubEvent && S.rubEvent.active) return '👁 宿主' + S.rubEvent.type + '！马上按 E 或右下角大按钮侵入！';
     return '🕸 已附着在宿主手上：活性不会流失，耐心等他揉眼睛 / 摸口鼻（按 F 可脱离）';
   }
-  if (S.player.y >= ESC_ALT && S.infectedTotal >= ESC_INF) return '🚀 条件达成！点击上方「破界逃逸」冲破封锁线';
-  if (S.infectedTotal >= ESC_INF) return '🚀 感染人数已达标！按住空格 / ⬆ 冲到 120m 高空，再点「破界逃逸」';
+  const pre = [];
+  if (S.indoors) pre.push('🏠 室内：紫外线 -90% · 无人机丢失目标' + (S.indoors.chunk.humans.some(h => h.state === 'sus' && h.indoor) ? ' · 屋里有人躲着，靠近按 E 感染' : ''));
+  if (S.cure >= 50 && !S.hasEscaped) pre.push('💉 人类解药已 ' + Math.floor(S.cure) + '%！感染白衣红十字的医护人员可拖慢研发');
+  const lead = pre.length ? pre.join(' · ') + ' · ' : '';
+  if (S.player.y >= ESC_ALT && S.infectedTotal >= ESC_INF) return lead + (S.endless ? '🚀 条件达成！点击上方「破界冲击」领取 +15 DNA' : '🚀 条件达成！点击上方「破界逃逸」冲破封锁线');
+  if (S.infectedTotal >= ESC_INF) return lead + (S.endless ? '🚀 感染人数达标！点「破界冲击」领 +15 DNA（升空 120m 可冲）' : '🚀 感染人数已达标！按住空格 / ⬆ 冲到 120m 高空，再点「破界逃逸」');
   if (totalUpgradeLevels() === 0) {
-    if (S.mode === 'free' && S.infectedTotal === 0) return '🌫 靠近蓝色人类按 E 接触感染；赚到 DNA 后按 B 打开「进化」';
-    return '🦠 接触感染人类赚 DNA，按 B 打开「进化」解锁水源 / 空气 / 动物 / 网络传播';
+    if (S.mode === 'free' && S.infectedTotal === 0) return lead + '🌫 靠近蓝色人类按 E 接触感染；赚到 DNA 后按 B 打开「进化」';
+    return lead + '🦠 接触感染人类赚 DNA，按 B 打开「进化」解锁水源 / 空气 / 动物 / 网络传播';
   }
   const tips = [];
   if (up('water') > 0 && !W.sources.some(s => s.infected)) tips.push('💧 靠近青色光点的喷泉/湖泊按 E 污染水源');
   if (up('air') > 0) tips.push('☁ 按 R 释放气溶胶范围感染');
   if (up('animal') > 0 && !W.animals.some(a => a.infected)) tips.push('🐦 靠近飞鸟/老鼠/狗按 E 感染动物');
   if (up('net') > 0 && !W.towers.some(t => t.infected)) tips.push('📡 靠近信号塔按 E 入侵');
-  if (!tips.length) tips.push('🧟 让丧尸和疫源继续扩散，累计感染 30 人后升空 120m 逃逸');
-  return tips.slice(0, 2).join(' · ');
+  if (!tips.length) tips.push(S.endless ? ('♾ 世界警报 Lv.' + endlessWave() + '：活得越久、感染越多，本机纪录越高') : '🧟 让丧尸和疫源继续扩散，累计感染 30 人后升空 120m 逃逸');
+  return lead + tips.slice(0, 2).join(' · ');
 }
 
 function triggerAction() {
@@ -925,7 +1042,8 @@ function addExposure(base) {
   if (base <= 0) return;
   const mult = [1, 0.65, 0.4][Math.min(2, up('stealth'))];
   const nm = ENV.night ? 0.55 : 1.0;
-  S.exposure = clamp(S.exposure + base * mult * nm, 0, 100);
+  const inMul = S.indoors ? 0.25 : 1.0;
+  S.exposure = clamp(S.exposure + base * mult * nm * inMul, 0, 100);
   S.exposureDelay = 1.6;
 }
 function registerInfected(route, bonus) {
@@ -970,6 +1088,20 @@ function exposeHuman(h, route, opts) {
     mem.exposed++;
     if (mem.exposed + mem.zombies > mem.humansTotal) mem.exposed = Math.max(0, mem.humansTotal - mem.zombies);
   }
+  // 医护人员被感染：全球解药研发减速
+  if (h.kind === 'medic') {
+    h.kind = '';
+    h.medTarget = null;
+    S.medicsPool = Math.max(4, (S.medicsPool || MEDIC_POOL0) - 1);
+    S.stats.medicsInf = (S.stats.medicsInf || 0) + 1;
+    if (mem) mem.medicsDown = (mem.medicsDown || 0) + 1;
+    if (S.time - (W.lastMedicToast || -99) > 3) { W.lastMedicToast = S.time; toast('🩺 一名医护人员被感染！人类解药研发减速', 'gold'); }
+  }
+  // 躲在屋里的居民被感染：夺门而出
+  if (h.indoor) leaveIndoor(h);
+  // 国家疫情统计（用于居民逃难 / 乘船）
+  const ctry = h.chunk && h.chunk.info && h.chunk.info.country;
+  if (ctry) S.countryInf[ctry.id] = (S.countryInf[ctry.id] || 0) + 1;
   const sr = route === 'host' ? 'contact' : route;
   registerInfected(sr, opts.bonus || 0);
   // 近处给反馈特效
@@ -981,7 +1113,20 @@ function exposeHuman(h, route, opts) {
   }
   return true;
 }
+function leaveIndoor(h) {
+  const ch = h.chunk, idx = h.houseIdx;
+  const hs = (ch && ch.info && idx >= 0) ? ch.info.houses[idx] : null;
+  if (ch && ch.houseOcc && idx >= 0 && ch.houseOcc[idx] > 0) ch.houseOcc[idx]--;
+  if (hs) {
+    h.x = hs.door.x + hs.door.ox * 1.8; h.z = hs.door.z + hs.door.oz * 1.8;
+    h.y = terrainHeight(h.x, h.z);
+    h.homeX = h.x; h.homeZ = h.z;
+  }
+  h.indoor = false; h.houseIdx = -1; h.hideIdx = -1; h.boat = false;
+  h.tx = h.x; h.tz = h.z; h.flee = true; h.fleeT = 4.5; h.threatT = 0;
+}
 function turnZombie(h) {
+  if (h.indoor) leaveIndoor(h);
   h.state = 'zombie'; h.timer = 0; h.target = null; h.retarget = rand(0, 0.4); h.cooldown = 0.4; h.tx = h.x; h.tz = h.z; h.wanderTimer = rand(0.2, 1.0);
   const mem = h.chunk && h.chunk.mem;
   if (mem) {
@@ -995,10 +1140,124 @@ function turnZombie(h) {
   pulseEnergy();
   if (S.time - W.lastZombieToastAt > 7) { W.lastZombieToastAt = S.time; toast('🧟 一名暴露者转化成了丧尸！+2 DNA', 'gold'); }
 }
+function oceanDirNear(x, z) {
+  // 从当前位置 16 个方向由近到远找海：返回最近的海岸方向（供居民「逃到海边乘船」用）
+  let best = null, bd = 1e9;
+  for (let a = 0; a < 16; a++) {
+    const ang = a / 16 * Math.PI * 2, dx = Math.cos(ang), dz = Math.sin(ang);
+    for (let r = 24; r <= 640; r += 24) {
+      if (regionAt(x + dx * r, z + dz * r).ocean) { if (r < bd) { bd = r; best = { x: dx, z: dz, d: r }; } break; }
+    }
+  }
+  return best;
+}
+function updateSusFlee(h, dt) {
+  h.threatT -= dt;
+  if (!(h.threatT > 0)) {
+    h.threatT = 0.42 + Math.random() * 0.3;
+    let bd = 15 * 15, tx = 0, tz = 0, found = false;
+    for (let i = 0; i < W.humans.length; i++) {
+      const o = W.humans[i];
+      if (o === h || !o.alive || (o.state !== 'zombie' && o.state !== 'exp')) continue;
+      const dx = o.x - h.x, dz = o.z - h.z, d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; tx = o.x; tz = o.z; found = true; }
+    }
+    if (found) {
+      if (!h.flee) {
+        h.flee = true; h.fleeT = 4.6; h.boat = false; h.hideIdx = -1;
+        const ch = h.chunk;
+        const ctry = ch && ch.info.country;
+        const infHere = ctry ? (S.countryInf[ctry.id] || 0) : 0;
+        if (infHere >= 10 && ch && Math.random() < 0.34) {
+          const od = oceanDirNear(h.x, h.z);
+          if (od) { h.boat = true; h.odx = od.x; h.odz = od.z; h.fleeT = Math.max(h.fleeT, 4.4 + od.d / 5.6 + 1.6); }
+        }
+        if (!h.boat && ch && ch.info.houses.length && Math.random() < 0.72) {
+          if (!ch.houseOcc) ch.houseOcc = ch.info.houses.map(() => 0);
+          let bi = -1, bdd = 46 * 46;
+          for (let k = 0; k < ch.info.houses.length; k++) {
+            if ((ch.houseOcc[k] || 0) >= 2) continue;
+            const hs = ch.info.houses[k]; const dx = hs.door.x - h.x, dz = hs.door.z - h.z, d2 = dx * dx + dz * dz;
+            if (d2 < bdd) { bdd = d2; bi = k; }
+          }
+          h.hideIdx = bi;
+        }
+      } else h.fleeT = Math.max(h.fleeT, 2.6);
+      h.threatX = tx; h.threatZ = tz;
+    }
+  }
+  if (h.flee) {
+    h.fleeT -= dt;
+    const ch = h.chunk;
+    if (h.boat && (h.odx || h.odz)) {
+      const dir = { x: h.odx || 0, z: h.odz || 0 }, sp = 5.6;
+      h.x += dir.x * sp * dt; h.z += dir.z * sp * dt;
+      h.y = Math.max(0.25, terrainHeight(h.x, h.z));
+      h.yaw = angleLerp(h.yaw, Math.atan2(dir.x, dir.z), 1 - Math.exp(-dt * 8));
+      h.phase += sp * dt * 3.2;
+      if (regionAt(h.x, h.z).ocean) { escapeByBoat(h); return; }
+      if (h.fleeT <= 0) { h.flee = false; h.boat = false; }
+      return;
+    }
+    if (h.hideIdx >= 0 && ch && ch.info.houses[h.hideIdx]) {
+      const hs = ch.info.houses[h.hideIdx];
+      const dx = hs.door.x - h.x, dz = hs.door.z - h.z, d = Math.hypot(dx, dz), sp = 4.9;
+      if (d < 1.1) { enterHouseHide(h, ch, h.hideIdx); return; }
+      const step = Math.min(d, sp * dt), nx = h.x + dx / d * step, nz = h.z + dz / d * step;
+      if (!tryMoveEntity(h, nx, nz, 0.34)) {
+        // 被树/路灯挡一下就分轴滑动，实在过不去再换目标
+        if (!tryMoveEntity(h, nx, h.z, 0.34) && !tryMoveEntity(h, h.x, nz, 0.34)) {
+          if (!tryMoveEntity(h, h.x - dz / d * 0.6, h.z + dx / d * 0.6, 0.34)) h.hideIdx = -1;
+        }
+      }
+      h.yaw = angleLerp(h.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 9));
+      h.phase += sp * dt * 3.6;
+    } else {
+      let dx = h.x - (h.threatX || h.x), dz = h.z - (h.threatZ || h.z), d = Math.hypot(dx, dz);
+      if (d < 0.05) { dx = Math.random() - 0.5; dz = Math.random() - 0.5 + 0.1; d = Math.hypot(dx, dz) || 1; }
+      const sp = h.fleeT > 1.7 ? 4.6 : 1.85;
+      const step = Math.min(3, sp * dt), nx = h.x + dx / d * step, nz = h.z + dz / d * step;
+      if (!tryMoveEntity(h, nx, nz, 0.32)) {
+        const side = Math.random() < 0.5 ? 1 : -1;
+        tryMoveEntity(h, h.x - dz / d * step * side, h.z + dx / d * step * side, 0.32);
+      }
+      h.yaw = angleLerp(h.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 9));
+      h.phase += sp * dt * 3.8;
+    }
+    if (h.fleeT <= 0) { h.flee = false; h.hideIdx = -1; h.boat = false; }
+  } else {
+    wanderEntity(h, dt, h.attached ? 1.05 : 1.5, h.attached ? 7 : 12);
+  }
+}
+function enterHouseHide(h, ch, idx) {
+  if (!ch.houseOcc) ch.houseOcc = ch.info.houses.map(() => 0);
+  if ((ch.houseOcc[idx] || 0) >= 2) { h.hideIdx = -1; h.flee = false; return; }
+  const hs = ch.info.houses[idx];
+  ch.houseOcc[idx]++;
+  const rx = hs.ix0 + 0.7 + Math.random() * Math.max(0.2, hs.ix1 - hs.ix0 - 1.4);
+  const rz = hs.iz0 + 0.7 + Math.random() * Math.max(0.2, hs.iz1 - hs.iz0 - 1.4);
+  h.indoor = true; h.houseIdx = idx; h.x = rx; h.z = rz; h.y = hs.y; h.tx = rx; h.tz = rz;
+  h.homeX = rx; h.homeZ = rz;
+  h.flee = false; h.fleeT = 0; h.hideIdx = -1; h.boat = false;
+  if (S.time - (W.lastHideToast || -99) > 10) { W.lastHideToast = S.time; toast('🏠 有居民吓得躲进了屋子——进屋去抓他！', 'cyan'); }
+}
+function escapeByBoat(h) {
+  h.alive = false; h.gone = true;
+  const ch = h.chunk;
+  if (ch) {
+    for (let i = ch.humans.length - 1; i >= 0; i--) if (ch.humans[i] === h) ch.humans.splice(i, 1);
+    const mem = ch.mem;
+    if (mem) mem.humansTotal = Math.max((mem.exposed || 0) + (mem.zombies || 0), (mem.humansTotal || 0) - 1);
+  }
+  for (let i = W.humans.length - 1; i >= 0; i--) if (W.humans[i] === h) W.humans.splice(i, 1);
+  S.stats.fled = (S.stats.fled || 0) + 1;
+  if (S.time - (W.lastFledToast || -99) > 8) { W.lastFledToast = S.time; toast('⛵ 有居民逃到海边乘船离开了！这个国家的人正在流失', 'warn'); }
+}
 function updateHumans(dt) {
   const hs = W.humans, n = hs.length;
   for (let i = 0; i < n; i++) {
     const h = hs[i];
+    if (!h || !h.alive) continue;
     if (h.state === 'zombie') {
       h.cooldown = Math.max(0, h.cooldown - dt);
       h.retarget -= dt;
@@ -1031,10 +1290,48 @@ function updateHumans(dt) {
       }
     } else if (h.state === 'exp') {
       h.timer -= dt;
-      if (h.timer <= 0) turnZombie(h);
-      else if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, 1.2, 12);
+      if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
+      if (h.timer <= 0) { turnZombie(h); continue; }
+      if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, 1.2, 12);
+    } else if (h.kind === 'medic') {
+      // 医护人员：不逃跑，主动拿着解药去救暴露者（6m 内治疗，累计 5 秒治愈）
+      h.medT -= dt;
+      if (!(h.medT > 0)) {
+        h.medT = 0.45;
+        let best = null, bd = 30 * 30;
+        for (let j = 0; j < n; j++) {
+          const o = hs[j];
+          if (!o || o.state !== 'exp' || o.indoor || !o.alive) continue;
+          const dx = o.x - h.x, dz = o.z - h.z, d2 = dx * dx + dz * dz;
+          if (d2 < bd) { bd = d2; best = o; }
+        }
+        if (best && bd <= 6.2 * 6.2) {
+          best.cureT = (best.cureT || 0) + 0.45;
+          if (Math.random() < 0.35) burstSparks(best.x, best.y + 1.3, best.z, '#9ff5d0', 2, 1.8, 0.5, 0.5);
+          if (best.cureT >= 5.0 && best.state === 'exp') {
+            best.state = 'sus'; best.timer = 0; best.cureT = 0; best.target = null; best.flee = true; best.fleeT = 4.0; best.threatT = 0; best.hideIdx = -1;
+            const m2 = best.chunk && best.chunk.mem; if (m2) m2.exposed = Math.max(0, m2.exposed - 1);
+            S.stats.cured = (S.stats.cured || 0) + 1;
+            spawnRing(best.x, best.y + 0.6, best.z, '#9ff5d0', 4.2, 0.7);
+            if (S.time - (W.lastCureHumanToast || -99) > 5) { W.lastCureHumanToast = S.time; toast('💊 医护人员治好了 1 名暴露者！', 'warn'); }
+          }
+        }
+        h.medTarget = best;
+      }
+      const t = h.medTarget;
+      if (t && t.alive && t.state === 'exp' && !t.indoor) {
+        const dx = t.x - h.x, dz = t.z - h.z, d = Math.hypot(dx, dz);
+        if (d > 5.2) {
+          const step = Math.min(d - 4.4, 3.0 * dt), nx = h.x + dx / d * step, nz = h.z + dz / d * step;
+          if (!tryMoveEntity(h, nx, nz, 0.32)) { h.tx = h.x; h.tz = h.z; }
+          h.yaw = angleLerp(h.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 8));
+          h.phase += 3.0 * dt * 3.2;
+        }
+      } else wanderEntity(h, dt, 1.5, 12);
     } else {
-      wanderEntity(h, dt, h.attached ? 1.05 : 1.5, h.attached ? 7 : 12);
+      // 普通居民：有威胁 → 逃（躲进屋 / 疫情严重时逃向大海乘船）；躲进屋里就安全
+      if (h.indoor) continue;
+      updateSusFlee(h, dt);
     }
   }
 }
@@ -1162,7 +1459,7 @@ function tryBirdSeed(a) {
     let seeded = false;
     const ch = W.chunks.get(key);
     if (ch) {
-      const t = ch.humans.find(h => h.state === 'sus');
+      const t = ch.humans.find(h => h.state === 'sus' && !h.indoor);
       if (t && exposeHuman(t, 'animal')) seeded = true;
     } else {
       const m = ensureChunkMem(cx, cz);
@@ -1203,7 +1500,7 @@ function updateSources(dt) {
     const cand = [];
     for (let j = 0; j < s.chunk.humans.length; j++) {
       const h = s.chunk.humans[j];
-      if (h.state !== 'sus') continue;
+      if (h.state !== 'sus' || h.indoor) continue;
       const d = dist2D(h.x, h.z, s.x, s.z);
       if (d < 28) cand.push({ h, d });
     }
@@ -1240,7 +1537,7 @@ function updateTowers(dt) {
     const cand = [];
     for (let j = 0; j < t.chunk.humans.length && cand.length < maxN; j++) {
       const h = t.chunk.humans[j];
-      if (h.state === 'sus') cand.push(h);
+      if (h.state === 'sus' && !h.indoor) cand.push(h);
     }
     if (!cand.length) continue;
     let hit = 0;
@@ -1295,6 +1592,8 @@ function tryAerosol() {
   for (let i = 0; i < W.humans.length; i++) {
     const h = W.humans[i];
     if (h.state !== 'sus') continue;
+    if (h.indoor && !(S.indoors && S.indoors.chunk === h.chunk)) continue;
+    if (h.kind === 'medic' && lv < 2) continue; // 医护人员 Lv.1 戴了防护面罩，气溶胶无效
     const dx = h.x - P.x, dz = h.z - P.z, dy = (h.y + 1) - P.y;
     if (dx * dx + dz * dz + dy * dy * 0.35 <= R * R) {
       if (exposeHuman(h, 'airborne')) hCount++;
@@ -1325,10 +1624,10 @@ function spawnDrone() {
   const d = { group, x, y, z, state: 'chase', age: 0, lost: 0, rot: rand(0, 6.28), sprayAcc: 0, lx: 0, lz: 0, leaveT: 0 };
   group.position.set(x, y, z);
   W.drones.push(d);
-  S.droneCooldown = 24;
+  S.droneCooldown = S.endless ? Math.max(9, 24 - endlessWave() * 2) : 24;
   S.exposure = Math.max(0, Math.min(S.exposure, exposureThreshold() - 24));
   S.exposureDelay = 1.0;
-  showBanner('🚁 消杀无人机出动了！', '加速逃跑、升空或潜入水中甩开它；附着宿主也能隐身', 'danger', 3200);
+  showBanner('🚁 消杀无人机出动了！', '加速逃跑、升空、潜入水中或钻进屋里甩开它；附着宿主也能隐身（按 T 还能瞬移）', 'danger', 3200);
   toast('⚠ 暴露度达到阈值，消杀无人机正在锁定你', 'warn');
   saveGame();
 }
@@ -1339,8 +1638,9 @@ function removeDrone(i) {
 }
 function updateDrones(dt) {
   const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
-  const maxD = outbreakLevel() >= 3 ? 2 : 1;
-  if (!attached && S.exposure >= exposureThreshold() && S.droneCooldown <= 0 && W.drones.length < maxD && S.activity > 0) spawnDrone();
+  const hidden = attached || !!S.indoors;
+  const maxD = (outbreakLevel() >= 3 ? 2 : 1) + (S.endless ? Math.min(2, Math.floor(endlessWave() / 4)) : 0);
+  if (!hidden && S.exposure >= exposureThreshold() && S.droneCooldown <= 0 && W.drones.length < maxD && S.activity > 0) spawnDrone();
   let hurt = false;
   for (let i = W.drones.length - 1; i >= 0; i--) {
     const d = W.drones[i];
@@ -1355,14 +1655,14 @@ function updateDrones(dt) {
       const hd = Math.hypot(dx, dz), td = Math.sqrt(hd * hd + dy * dy);
       if (hd > 0.01) { const stp = Math.min(hd, 8.2 * dt); d.x += dx / hd * stp; d.z += dz / hd * stp; }
       if (Math.abs(dy) > 0.1) d.y += Math.sign(dy) * Math.min(Math.abs(dy), 5.5 * dt);
-      if (attached) d.lost += dt * 4.5;
+      if (hidden) d.lost += dt * (attached ? 4.5 : 2.8);
       if (td > 62) d.lost += dt;
       if (d.lost > 3.4 || d.age > 30) {
         d.state = 'leave'; d.leaveT = 3.0;
         const a = Math.random() * 6.283; d.lx = Math.cos(a); d.lz = Math.sin(a);
         toast('✅ 已甩开消杀无人机', '');
       }
-      if (!attached && hd < 14 && Math.abs(P.y - d.y) < 11.5) {
+      if (!hidden && hd < 14 && Math.abs(P.y - d.y) < 11.5) {
         S.activity = Math.max(0, S.activity - droneDamagePerSec() * dt);
         hurt = true; W.healFlash = 0;
         d.sprayAcc += dt;
@@ -1403,7 +1703,13 @@ function updatePlayerMovement(dt) {
   const tvy = upIn ? 11.5 : dnIn ? -12.5 : 0;
   const k = 1 - Math.exp(-dt * 9);
   W.vel.x = lerp(W.vel.x, tvx, k); W.vel.z = lerp(W.vel.z, tvz, k); W.vel.y = lerp(W.vel.y, tvy, 1 - Math.exp(-dt * 11));
-  P.x += W.vel.x * dt; P.z += W.vel.z * dt; P.y += W.vel.y * dt;
+  // 水平移动分轴碰撞：高楼在楼顶以下挡人，民宅只挡墙、可从门洞进屋
+  const nx = P.x + W.vel.x * dt;
+  if (!playerBlockedAt(nx, P.z, P.y)) P.x = nx; else W.vel.x *= 0.15;
+  const nz = P.z + W.vel.z * dt;
+  if (!playerBlockedAt(P.x, nz, P.y)) P.z = nz; else W.vel.z *= 0.15;
+  // 垂直移动：从楼顶上方往下降会落在楼顶
+  P.y = roofClampY(P.x, P.z, P.y, P.y + W.vel.y * dt);
   const g0 = terrainHeight(P.x, P.z);
   const gh = Math.max(g0 + 1.0, WATER_LEVEL + 0.25);
   if (P.y < gh) P.y = Math.min(gh, P.y + (gh - P.y) * Math.min(1, dt * 18) + 0.02);
@@ -1436,6 +1742,7 @@ function updateEnvironment(dt) {
       regen = S.mode === 'free' ? 0.55 : 0.34;
     }
     if (inWater && (el > -0.05 || regen > 0)) regen += 0.05;
+    if (S.indoors) { drain *= 0.1; regen += 0.08; }
     S.activity = clamp(S.activity + (regen - drain) * dt, 0, maxActivity());
   }
   ENV.inWater = inWater; ENV.uvDrain = drain; ENV.regen = regen;
@@ -1459,6 +1766,133 @@ function updateExposure(dt) {
   else S.exposure = Math.max(0, S.exposure - 2.0 * dt);
 }
 
+/* ---------------- v2：瞬移 / 倍速 / 室内 / 跨国 / 解药 ---------------- */
+function doTeleport() {
+  if (S.screen !== 'playing') return false;
+  if (S.paused) return false;
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') { toast('附着在宿主身上时不能瞬移（先按 F 脱离）', 'warn'); return false; }
+  if (S.teleportCooldown > 0) { toast('⚡ 瞬移冷却中：还要 ' + Math.ceil(S.teleportCooldown) + ' 秒', 'warn'); return false; }
+  const yaw = S.camYaw;
+  const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+  let tx = S.player.x + dx * TELEPORT_DIST, tz = S.player.z + dz * TELEPORT_DIST;
+  // 落点尽量避开高楼
+  for (let a = 0; a < 6; a++) {
+    const cx = Math.floor((tx + CHUNK / 2) / CHUNK), cz = Math.floor((tz + CHUNK / 2) / CHUNK);
+    const info = chunkInfo(cx, cz);
+    let hit = false;
+    if (info.buildings.length && !info.ocean) {
+      for (let i = 0; i < info.buildings.length; i++) {
+        const b = info.buildings[i];
+        if (Math.abs(tx - b.x) < b.w / 2 + 2.2 && Math.abs(tz - b.z) < b.d / 2 + 2.2) { hit = true; break; }
+      }
+    }
+    if (!hit) break;
+    tx += dx * 13; tz += dz * 13;
+  }
+  const ox = S.player.x, oy = S.player.y, oz = S.player.z;
+  spawnRing(ox, Math.max(oy - 1, terrainHeight(ox, oz) + 0.4), oz, '#55e6ff', 12, 0.8);
+  burstSparks(ox, oy, oz, '#55e6ff', 30, 7, 0.8, 0);
+  const ty = Math.max(terrainHeight(tx, tz) + 9, 10);
+  S.player.x = tx; S.player.z = tz; S.player.y = ty;
+  if (W.vel) { W.vel.x = W.vel.y = W.vel.z = 0; }
+  W.camSnap = true; W.camHit = 1; W.camPos = null;
+  S.teleportCooldown = TELEPORT_CD; S.stats.teleports = (S.stats.teleports || 0) + 1;
+  refreshChunks(tx, tz, true);
+  loadAreaNow(tx, tz, 2);
+  processChunkQueue(18);
+  S.indoors = null;
+  spawnRing(tx, Math.max(ty - 2, terrainHeight(tx, tz) + 0.4), tz, '#55e6ff', 16, 0.9);
+  burstSparks(tx, ty, tz, '#9ff5d0', 26, 6, 0.9, 0);
+  toast('⚡ 瞬移！向前跨越 ' + TELEPORT_DIST + 'm（冷却 120 秒）', 'cyan');
+  saveGame();
+  updateHUD(true);
+  return true;
+}
+function cycleSpeed() {
+  const order = [1, 2, 0.25];
+  const i = order.indexOf(S.speed || 1);
+  S.speed = order[(i + 1) % order.length];
+  if (S.screen === 'playing') toast('⏱ 游戏速度 ' + S.speed + '×', 'cyan');
+  updateHUD(true);
+  return S.speed;
+}
+function updateIndoor() {
+  const P = S.player;
+  let found = null;
+  if (!(S.mode === 'parasitic' && S.sporeState === 'attached')) {
+    const ch = W.chunks.get(keyFor(P.x, P.z));
+    if (ch && ch.info.houses && ch.info.houses.length) {
+      for (let i = 0; i < ch.info.houses.length; i++) {
+        const h = ch.info.houses[i];
+        if (P.x > h.ix0 && P.x < h.ix1 && P.z > h.iz0 && P.z < h.iz1 && P.y < h.y + h.h + 0.35 && P.y > h.y - 2.0) { found = { chunk: ch, house: h, idx: i }; break; }
+      }
+    }
+  }
+  const prev = S.indoors;
+  if (found && (!prev || prev.house !== found.house)) {
+    const th = (typeof HOUSE_THEMES !== 'undefined' && HOUSE_THEMES[found.house.theme % HOUSE_THEMES.length]) || '民宅';
+    toast('🏠 进入室内（' + th + '）：紫外线 -90% · 无人机丢失目标', 'cyan');
+  } else if (!found && prev) {
+    if (S.time - (W.lastDoorToast || -99) > 2.5) { W.lastDoorToast = S.time; toast('🚪 离开室内', ''); }
+  }
+  S.indoors = found;
+}
+function updateCountry() {
+  const P = S.player;
+  const reg = regionAt(P.x, P.z);
+  if (reg.ocean) {
+    if (!S.curOcean && S.time - (W.lastOceanToast || -99) > 12) { W.lastOceanToast = S.time; toast('🌊 进入公海：贴着海面低飞可以浸水躲太阳，也能继续飞越去下个国家', 'cyan'); }
+    S.curOcean = true; S.curCountry = null; S.curCountryId = null; ENV.ocean = true;
+    return;
+  }
+  ENV.ocean = false;
+  const prevId = S.curCountryId, prevLand = S.lastCountryId || null;
+  S.curOcean = false;
+  if (reg.id !== prevId) {
+    S.curCountryId = reg.id; S.curCountry = reg.name;
+    if (prevLand && prevLand !== reg.id && S.time - (W.lastCrossToast || -99) > 6) {
+      W.lastCrossToast = S.time;
+      showBanner('🌍 跨国！进入「' + reg.name + '」', '新的国家、新的城市；首次输入他国还有 DNA 奖励', 'info', 3000);
+    }
+    if (!S.visited[reg.id]) {
+      S.visited[reg.id] = 1;
+      const vc = Object.keys(S.visited).length;
+      S.stats.countries = vc;
+      if (prevLand && prevLand !== reg.id) {
+        S.energy += 8; S.stats.dnaEarned += 8; pulseEnergy();
+        toast('🌍 首次输入「' + reg.name + '」：+8 DNA（已踏足 ' + vc + ' 国）', 'gold');
+      }
+    }
+    S.lastCountryId = reg.id;
+  } else if (!S.lastCountryId) S.lastCountryId = reg.id;
+}
+function cureRatePerSec() {
+  if (S.hasEscaped && !S.endless) return 0;
+  const infF = 1 - 0.72 * Math.min(1, S.infectedTotal / 160);
+  const pool = Math.max(4, S.medicsPool || MEDIC_POOL0);
+  let r = (0.045 + 0.0105 * pool) * infF;
+  let local = 0;
+  for (let i = 0; i < W.humans.length && local < 6; i++) { const h = W.humans[i]; if (h.alive && h.state === 'sus' && h.kind === 'medic') local++; }
+  r *= 1 + 0.05 * local;
+  if (S.endless) r *= 1 + 0.2 * endlessWave();
+  return r;
+}
+function updateCure(dt) {
+  if (S.cure >= 100) return;
+  if (S.hasEscaped && !S.endless) return;
+  const r = cureRatePerSec();
+  if (r <= 0) return;
+  S.cure = Math.min(100, S.cure + r * dt);
+  const st = S.cure >= 75 ? 3 : S.cure >= 50 ? 2 : S.cure >= 25 ? 1 : 0;
+  if (st > (S.cureStage || 0)) {
+    S.cureStage = st;
+    if (st === 1) toast('💉 人类解药研发 25%…感染白大褂红十字的医护人员能拖慢研发', 'warn');
+    else if (st === 2) showBanner('💉 人类解药已研发过半！', '解药完成前冲破封锁线，或者去感染医护人员拖慢他们', 'danger', 3600);
+    else toast('💉 人类解药研发 75%！再不走就来不及了', 'warn');
+  }
+  if (S.cure >= 100) cureDefeat();
+}
+
 function simStep(dt) {
   if (S.screen !== 'playing' || S.paused) return;
   S.time += dt;
@@ -1466,12 +1900,22 @@ function simStep(dt) {
   S.actionCooldown = Math.max(0, S.actionCooldown - dt);
   S.airCooldown = Math.max(0, S.airCooldown - dt);
   S.droneCooldown = Math.max(0, S.droneCooldown - dt);
+  S.teleportCooldown = Math.max(0, (S.teleportCooldown || 0) - dt);
+  if (S.endless) {
+    const wv = endlessWave(); S.wave = wv;
+    if (wv > (S.stats.maxWave || 1)) {
+      S.stats.maxWave = wv;
+      if (S.time - (W.lastWaveToast || -99) > 6) { W.lastWaveToast = S.time; toast('♾ 世界警报升级：Lv.' + wv + '（无人机更多、解药更快）', 'warn'); }
+    }
+  }
 
   if (S.mode === 'parasitic' && S.sporeState === 'attached') updateAttachment(dt);
   else updatePlayerMovement(dt);
   if (S.screen !== 'playing') return;
 
   updateChunksForPlayer();
+  updateIndoor();
+  updateCountry();
   updateEnvironment(dt);
   if (S.screen !== 'playing') return;
 
@@ -1484,6 +1928,8 @@ function simStep(dt) {
   if (S.screen !== 'playing') return;
   updateExposure(dt);
   updateTrail(dt);
+  updateCure(dt);
+  if (S.screen !== 'playing') return;
 
   // 防卡死保底：当 DNA 连一次基础接触都不够时，环境中的游离基因片段会缓慢补充（3.5 秒 +1 DNA）
   if (S.mode !== 'parasitic' || S.sporeState === 'invaded') {
@@ -1551,7 +1997,7 @@ function updateCamera(dt, t) {
   }
   const kT = 1 - Math.exp(-dt * 14), kP = 1 - Math.exp(-dt * 11);
   W.camTgt.x = lerp(W.camTgt.x, tx, kT); W.camTgt.y = lerp(W.camTgt.y, ty, kT); W.camTgt.z = lerp(W.camTgt.z, tz, kT);
-  const cp = S.camPitch, cd = S.camDist, cy = S.camYaw;
+  const cp = S.camPitch, cd = (S.indoors ? Math.min(S.camDist, 8.2) : S.camDist), cy = S.camYaw;
   let dx = W.camTgt.x + Math.sin(cy) * Math.cos(cp) * cd;
   let dy = W.camTgt.y + Math.sin(cp) * cd;
   let dz = W.camTgt.z + Math.cos(cy) * Math.cos(cp) * cd;
@@ -1594,6 +2040,8 @@ function adaptKeys(t) {
     .replace(/按 E/g, '点互动键')
     .replace(/按 R/g, '点气溶胶键')
     .replace(/按 F/g, '点脱离键')
+    .replace(/按 T/g, '点瞬移键')
+    .replace(/按 X/g, '点倍速键')
     .replace(/按 B\/Tab|按 B/g, '点「进化」');
 }
 function updatePromptAndAction() {
@@ -1631,7 +2079,29 @@ function updateHUD() {
   setText(dom.altText, Math.max(0, Math.round(P.y)));
   setText(dom.coordText, 'X ' + Math.round(P.x) + ' · Z ' + Math.round(P.z));
   const hudAttached = S.mode === 'parasitic' && S.sporeState === 'attached';
-  setText(dom.hudMode, (S.mode === 'parasitic' ? (S.sporeState === 'invaded' ? (UI.touch ? '寄生型·已侵入' : '寄生型 · 已侵入') : hudAttached ? (UI.touch ? '寄生型·已附着' : '寄生型 · 已附着') : (UI.touch ? '寄生型·孢子' : '寄生型 · 游离孢子')) : (UI.touch ? '自由型·独立' : '自由型 · 独立存活')));
+  let hudTxt = S.mode === 'parasitic' ? (S.sporeState === 'invaded' ? '寄生型 · 已侵入' : hudAttached ? '寄生型 · 已附着' : '寄生型 · 游离孢子') : '自由型 · 独立存活';
+  if (S.endless) hudTxt = '♾ 无尽 · 警报 Lv.' + endlessWave();
+  if (S.indoors) hudTxt = '🏠 ' + hudTxt;
+  setText(dom.hudMode, UI.touch ? hudTxt.replace(/ · /g, '·') : hudTxt);
+  // 国家 / 公海
+  setText(dom.countryText, S.curOcean ? '🌊 公海' : (S.curCountry ? '🌍 ' + S.curCountry : '🌍 …'));
+  // 人类解药研发进度
+  if (dom.cureFill) {
+    const cv = clamp(S.cure || 0, 0, 100);
+    dom.cureFill.style.width = cv.toFixed(1) + '%';
+    if (dom.cureHolder) dom.cureHolder.classList.toggle('hot', cv >= 70);
+    if (dom.cureRow) dom.cureRow.classList.toggle('hot', cv >= 70);
+    setText(dom.cureText, Math.floor(cv) + '%' + (cv >= 70 ? ' ⚠' : ''));
+  }
+  // 瞬移 / 倍速按钮
+  if (dom.btnTeleport) {
+    const cd = S.teleportCooldown || 0, cool = cd > 0;
+    const canTp = !cool && !hudAttached;
+    if (dom.btnTeleport._cool !== canTp) { dom.btnTeleport._cool = canTp; dom.btnTeleport.classList.toggle('cooling', !canTp); }
+    setText(dom.teleLabel, cool ? '⏳ ' + Math.ceil(cd) + 's' : (UI.touch ? '瞬移' : '⚡ 瞬移 T'));
+  }
+  if (dom.speedLabel) setText(dom.speedLabel, (S.speed || 1) + '×');
+  if (dom.btnSpeed && dom.btnSpeed._sp !== S.speed) { dom.btnSpeed._sp = S.speed; dom.btnSpeed.classList.toggle('fast', (S.speed || 1) > 1); dom.btnSpeed.classList.toggle('slow', (S.speed || 1) < 1); }
 
   // 暴露度
   const exp = Math.round(S.exposure), thr = exposureThreshold();
@@ -1645,7 +2115,8 @@ function updateHUD() {
   dom.obj1.classList.toggle('done', infOk);
   setHTML(dom.obj2, '☁ 升空 <b>' + Math.min(Math.round(P.y), ESC_ALT) + '/' + ESC_ALT + 'm</b>');
   dom.obj2.classList.toggle('done', altOk);
-  setHTML(dom.obj3, '☣ Lv.' + lvl + ' · 🧟 ' + S.zombiesTotal);
+  if (S.endless) setHTML(dom.obj3, '♾ 警报 Lv.' + endlessWave() + ' · 🧟 ' + S.zombiesTotal);
+  else setHTML(dom.obj3, '☣ Lv.' + lvl + ' · 🧟 ' + S.zombiesTotal);
   dom.obj3.classList.toggle('done', lvl >= 3);
   setText(dom.infText, S.infectedTotal);
   setText(dom.zomText, S.zombiesTotal);
@@ -1664,6 +2135,7 @@ function updateHUD() {
   }
   let sub;
   if (infOk && altOk && attached) sub = '先按 F 脱离宿主，再点击逃逸';
+  else if (ready && S.endless) sub = S.hasEscaped ? '已破界 · 无尽继续中' : '条件已达成 · 点击破界冲击（+15 DNA）';
   else if (ready) sub = S.hasEscaped ? '已逃逸 · 点击回顾结算' : '条件已达成 · 点击破界逃逸';
   else sub = '累计感染 ' + Math.min(S.infectedTotal, ESC_INF) + '/' + ESC_INF + ' · 高度 ' + Math.min(Math.round(P.y), ESC_ALT) + '/' + ESC_ALT + 'm';
   setText(dom.escapeBtnSub, sub);
@@ -1692,7 +2164,9 @@ function updateHUD() {
   if (dom.envTag) {
     let txt = '', cls = 'env-tag';
     if (attached) { txt = '🕸 附着宿主：活性锁定 · 不会被无人机锁定'; cls += ''; }
-    else if (ENV.inWater) { txt = '💧 浸水保湿：紫外伤害 -82%'; cls += ' water'; }
+    else if (S.indoors) { txt = '🏠 室内：紫外线 -90% · 无人机丢失目标'; cls += ' house'; }
+    else if (ENV.inWater) { txt = (ENV.ocean ? '🌊 海水浸没' : '💧 浸水保湿') + '：紫外伤害 -82%'; cls += ' water'; }
+    else if (ENV.ocean && S.curOcean) { txt = '🌊 大海之上：下潜到海面可浸水保湿 · 按 T 瞬移能横跨海峡'; cls += ' water'; }
     else if (ENV.night) { txt = '🌙 夜间恢复活性 +' + (ENV.regen || 0).toFixed(2) + '/s'; cls += ' night'; }
     else if (ENV.uvDrain > 0.005) { txt = '☀ 日光灼烧 -' + ENV.uvDrain.toFixed(2) + '/s' + (up('uv') === 0 ? ' · 进化抗紫外可减伤' : ''); cls += ' sun'; }
     else { txt = '🌤 环境安全'; }
@@ -1826,9 +2300,9 @@ function loop(now) {
   }
 
   if (S.screen === 'playing' && !S.paused) {
-    // 低帧率时用最多 4 个子步补足时间，避免游戏变成“慢动作”
-    let rem = dt;
-    for (let i = 0; i < 4 && rem > 1e-4; i++) {
+    // 倍速（0.25× / 1× / 2×）：按倍速换算模拟时间，最多 14 个子步
+    let rem = dt * (S.speed || 1);
+    for (let i = 0; i < 14 && rem > 1e-4; i++) {
       const step = Math.min(rem, 0.05);
       simStep(step);
       rem -= step;

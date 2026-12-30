@@ -2,8 +2,9 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '1.0';
+const VERSION = '2.0';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
+const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
 const SPAWN_X = -2.5, SPAWN_Z = -3.5; // 开局/吸引画面出生点：中心广场喷泉旁
 const CHUNK = 64;
@@ -16,6 +17,12 @@ const MAX_ANIMALS = 220;
 const ESC_INF = 30;          // 逃逸所需累计感染
 const ESC_ALT = 120;         // 逃逸所需高度（米）
 const TERRAIN_SEG = 20;
+const TELEPORT_CD = 120;       // 瞬移冷却（游戏秒）
+const TELEPORT_DIST = 1300;    // 一次瞬移的距离（米，约 20 个区块）
+const OCEAN_T = 0.44;          // 大陆噪声低于此值 = 大海
+const COUNTRY_CELL = 2432;     // 国家 Voronoi 格边长（米，约 38 区块）
+const MEDIC_POOL0 = 22;        // 全球医护人员基数（决定解药研发速度）
+const HOUSE_DOOR_HW = 0.75;    // 房门半宽
 
 /* ---------------- 数学工具 ---------------- */
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -66,6 +73,79 @@ function fbm(x, y, seed, oct) {
   }
   return sum / tot;
 }
+/* =====================================================================
+   跨国地理：大陆/大海宏噪声 + 国家（Voronoi 分区 + 国名 + 配色）
+   ===================================================================== */
+let _landCache = new Map(), _landCacheSeed = -1;
+function macroLandValue(x, z) {
+  const sd = (S.seed | 0) + 911;
+  if (_landCacheSeed !== sd) { _landCache.clear(); _landCacheSeed = sd; }
+  const kx = Math.round(x / 4), kz = Math.round(z / 4);
+  const key = kx * 1000003 + kz;
+  let v = _landCache.get(key);
+  if (v !== undefined) return v;
+  const qx = kx * 4, qz = kz * 4;
+  v = fbm(qx * 0.00052 + 13.7, qz * 0.00052 - 7.9, sd, 3);
+  v += 0.42 * Math.exp(-(qx * qx + qz * qz) / (820 * 820)); // 出生点附近强制陆地
+  if (_landCache.size > 90000) { _landCache.clear(); _landCacheSeed = sd; }
+  _landCache.set(key, v);
+  return v;
+}
+const COUNTRY_NAMES = ['青岚国','赤砂国','霜原国','雾港国','金穗国','翠岭国','星湾国','雪松国','炎丘国','碧湖国','风铃国','银沙国','苍梧国','白鹭国','墨河国','云栖国','石楠国','潮汐国'];
+const COUNTRY_PALETTES = [
+  { bld: ['#2b3a47','#33414f','#3f4c5a','#253744','#4a3f3a'], acc: ['#7ef2ff','#ffd166','#8dff3a'] },
+  { bld: ['#4a3434','#5a3d3a','#6b4a3a','#523c33','#3f2f2f'], acc: ['#ff9f4a','#ff6f61','#ffd166'] },
+  { bld: ['#3c4a5a','#4a5a6e','#586a80','#2f3d4f','#6a7a8c'], acc: ['#bfe9ff','#e8f6ff','#8fd3ff'] },
+  { bld: ['#2f3f3c','#3a4f4a','#465c56','#2a3835','#526a63'], acc: ['#9ff5d0','#ffe08a','#7ef2ff'] },
+  { bld: ['#5a4a2c','#6b5a34','#7a6a3e','#4f4026','#8a7648'], acc: ['#ffe066','#ffb347','#fff2b0'] },
+  { bld: ['#2f4436','#3a5544','#456650','#28402f','#54785e'], acc: ['#a8ff8a','#ffe08a','#7ef2ff'] },
+  { bld: ['#2f354a','#3a425c','#47506e','#262c40','#59648a'], acc: ['#a8b8ff','#ffd166','#7ef2ff'] },
+  { bld: ['#3f4a4a','#4c5a58','#5a6a66','#333e3e','#6a7a76'], acc: ['#d8ffe8','#c8a2ff','#ffd166'] }
+];
+const OCEAN_REGION = { ocean: true, id: 'ocean', ci: 0, cj: 0, name: '公海', pal: 0, country: null };
+function countrySite(i, j, sd) {
+  const h1 = hash2i(i * 31 + 5, j * 17 - 3, sd + 4242), h2 = hash2i(i * 13 - 9, j * 29 + 7, sd + 8484);
+  return { x: (i + 0.5 + (h1 - 0.5) * 0.72) * COUNTRY_CELL - 1300, z: (j + 0.5 + (h2 - 0.5) * 0.72) * COUNTRY_CELL - 900 };
+}
+let _regionCache = new Map(), _regionCacheSeed = -1;
+function regionAt(x, z) {
+  const sd = S.seed | 0;
+  if (macroLandValue(x, z) < OCEAN_T) return OCEAN_REGION;
+  if (_regionCacheSeed !== sd) { _regionCache.clear(); _regionCacheSeed = sd; }
+  const qx = Math.round(x / 8), qz = Math.round(z / 8);
+  const key = qx * 100003 + qz;
+  let r = _regionCache.get(key);
+  if (r) return r;
+  const sx = qx * 8, sz = qz * 8;
+  const ci = Math.floor((sx + 1300) / COUNTRY_CELL), cj = Math.floor((sz + 900) / COUNTRY_CELL);
+  let bi = ci, bj = cj, bd = 1e30;
+  for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+    const i = ci + di, j = cj + dj, st = countrySite(i, j, sd);
+    const d = (st.x - sx) * (st.x - sx) + (st.z - sz) * (st.z - sz);
+    if (d < bd) { bd = d; bi = i; bj = j; }
+  }
+  const idx = Math.floor(hash2i(bi * 7 + 1, bj * 11 + 3, sd + 777) * COUNTRY_NAMES.length) % COUNTRY_NAMES.length;
+  r = { ocean: false, ci: bi, cj: bj, id: 'c' + bi + '_' + bj, name: COUNTRY_NAMES[idx], pal: idx % COUNTRY_PALETTES.length, country: null };
+  r.country = r;
+  if (_regionCache.size > 12000) { _regionCache.clear(); _regionCacheSeed = sd; }
+  _regionCache.set(key, r);
+  return r;
+}
+function findOceanDir(x, z) {
+  if (regionAt(x, z).ocean) return { x: 0, z: 0, d: 0 };
+  for (let r = 160; r <= 1440; r += 160) {
+    for (let k = 0; k < 12; k++) {
+      const a = k / 12 * Math.PI * 2;
+      if (regionAt(x + Math.cos(a) * r, z + Math.sin(a) * r).ocean) return { x: Math.cos(a), z: Math.sin(a), d: r };
+    }
+  }
+  return { x: 0, z: 0, d: 0 };
+}
+const HOUSE_THEMES = ['客厅', '卧室', '厨房', '儿童房', '书房'];
+const HOUSE_WALL_COLS = ['#e9dcc3','#d9b38c','#c96f5a','#7fb7a4','#e7c96b','#a58fc4','#c7d3da','#e8a0a8'];
+const HOUSE_ROOF_COLS = ['#8f3d3a','#3f5b78','#5d4636','#3c4a3f','#7a4f8f','#4d4d55','#a85a32'];
+const HOUSE_DOOR_COLS = ['#7a4a2a','#b33a3a','#2f7f8f','#d19a2f','#4f7f3f'];
+
 function terrainHeight(x, z) {
   const s = S.seed | 0;
   const base = 3.6 + (fbm(x * 0.008, z * 0.008, s + 11, 3) - 0.5) * 9.0 + (fbm(x * 0.035, z * 0.035, s + 23, 2) - 0.5) * 1.8;
@@ -74,6 +154,13 @@ function terrainHeight(x, z) {
   basin = smooth(basin);
   let h = base - basin * 12.0;
   h += 3.2 * Math.exp(-(x * x + z * z) / 5200); // 出生地（原点）附近抬高，保证城市在陆地上
+  // 大海：大陆噪声低于阈值处平滑沉入海床
+  const lv = macroLandValue(x, z);
+  if (lv < OCEAN_T) {
+    const k = smooth(clamp((OCEAN_T - lv) / 0.085, 0, 1));
+    const deep = -5.0 - Math.min(4.2, (OCEAN_T - lv) * 16);
+    h = lerp(h, deep, k);
+  }
   return h;
 }
 
@@ -81,7 +168,8 @@ function terrainHeight(x, z) {
 function makeStats() {
   return {
     routes: { contact: 0, airborne: 0, water: 0, animal: 0, network: 0, secondary: 0 },
-    waters: 0, towers: 0, animalsInfected: 0, dnaEarned: 0, dnaSpent: 0, maxAlt: 0, escapedAt: null
+    waters: 0, towers: 0, animalsInfected: 0, dnaEarned: 0, dnaSpent: 0, maxAlt: 0, escapedAt: null,
+    fled: 0, cured: 0, medicsInf: 0, countries: 1, teleports: 0, maxWave: 1
   };
 }
 const S = {
@@ -113,7 +201,13 @@ const S = {
   rubEvent: null,
   rubCount: 0,
   noDnaWarnAt: -99,
-  seedId: 0
+  seedId: 0,
+  // ---- v2.0 ----
+  cure: 0, cureStage: 0, lastCureToast: -99,
+  medicsPool: MEDIC_POOL0,
+  teleportCooldown: 0, speed: 1,
+  countryInf: {}, visited: {}, curCountry: null, curCountryId: null, curOcean: false,
+  endless: false, indoors: null, wave: 1
 };
 const W = {
   chunks: new Map(),
@@ -263,22 +357,75 @@ function pickOpen(ox, oz, rng, fps, minR, maxR, minH) {
   }
   return null;
 }
+function makeHouseSpec(ox, oz, lx, lz, rng, reg) {
+  const bx = ox + lx + (rng() - 0.5) * 1.6, bz = oz + lz + (rng() - 0.5) * 1.6;
+  const w = 6.6 + rng() * 1.3, d = 5.6 + rng() * 1.1;
+  const hw = w / 2, hd = d / 2;
+  const c = [terrainHeight(bx - hw * 0.85, bz - hd * 0.85), terrainHeight(bx + hw * 0.85, bz - hd * 0.85), terrainHeight(bx - hw * 0.85, bz + hd * 0.85), terrainHeight(bx + hw * 0.85, bz + hd * 0.85)];
+  let mn = 9999, mx = -9999;
+  for (let i = 0; i < 4; i++) { const v = c[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+  if (mn < 0.5 || mx - mn > 2.0) return null;
+  const y = mx + 0.04;
+  const side = Math.abs(lx) >= Math.abs(lz) ? (lx > 0 ? 'x-' : 'x+') : (lz > 0 ? 'z-' : 'z+');
+  const x0 = bx - hw, x1 = bx + hw, z0 = bz - hd, z1 = bz + hd;
+  const T = 0.13, top = y + 3.05, walls = [];
+  const addX = (x, za, zb) => walls.push({ minX: x - T, maxX: x + T, minZ: za, maxZ: zb, top });
+  const addZ = (z, xa, xb) => walls.push({ minX: xa, maxX: xb, minZ: z - T, maxZ: z + T, top });
+  if (side === 'x-') { addX(x0, z0, bz - HOUSE_DOOR_HW); addX(x0, bz + HOUSE_DOOR_HW, z1); } else addX(x0, z0, z1);
+  if (side === 'x+') { addX(x1, z0, bz - HOUSE_DOOR_HW); addX(x1, bz + HOUSE_DOOR_HW, z1); } else addX(x1, z0, z1);
+  if (side === 'z-') { addZ(z0, x0, bx - HOUSE_DOOR_HW); addZ(z0, bx + HOUSE_DOOR_HW, x1); } else addZ(z0, x0, x1);
+  if (side === 'z+') { addZ(z1, x0, bx - HOUSE_DOOR_HW); addZ(z1, bx + HOUSE_DOOR_HW, x1); } else addZ(z1, x0, x1);
+  const door = side === 'x-' ? { x: x0, z: bz, ox: -1, oz: 0 } : side === 'x+' ? { x: x1, z: bz, ox: 1, oz: 0 } : side === 'z-' ? { x: bx, z: z0, ox: 0, oz: -1 } : { x: bx, z: z1, ox: 0, oz: 1 };
+  const pal = COUNTRY_PALETTES[reg.pal % COUNTRY_PALETTES.length];
+  return {
+    x: bx, z: bz, w, d, h: 3.0, y, side, door, walls,
+    ix0: x0 + 0.32, ix1: x1 - 0.32, iz0: z0 + 0.32, iz1: z1 - 0.32,
+    theme: Math.floor(rng() * HOUSE_THEMES.length) % HOUSE_THEMES.length,
+    wallC: HOUSE_WALL_COLS[Math.floor(rng() * HOUSE_WALL_COLS.length)],
+    roofC: HOUSE_ROOF_COLS[Math.floor(rng() * HOUSE_ROOF_COLS.length)],
+    doorC: HOUSE_DOOR_COLS[Math.floor(rng() * HOUSE_DOOR_COLS.length)],
+    trimC: pal.acc[Math.floor(rng() * pal.acc.length)],
+    bidx: 0
+  };
+}
 function chunkInfo(cx, cz) {
   const ck = (S.seed | 0) + ':' + cx + ',' + cz;
   const cached = _infoCache.get(ck);
   if (cached) return cached;
   const ox = cx * CHUNK, oz = cz * CHUNK;
-  const city = isCityChunk(cx, cz);
+  const reg = regionAt(ox, oz);
   const r0 = (Math.floor(hash2i(cx * 13 + 7, cz * 17 - 3, ((S.seed | 0) ^ 0x51f15e)) * 4294967296)) >>> 0;
   const rng = mulberry32(r0);
-  const buildings = [], footprints = [], trees = [], rocks = [], humans = [], animals = [], sources = [], motes = [];
+  const buildings = [], footprints = [], houseWalls = [], houses = [], trees = [], rocks = [], humans = [], animals = [], sources = [], motes = [];
   let tower = null;
 
+  // ---- 公海区块：只有海床、海水与漂浮生物质 ----
+  if (reg.ocean) {
+    for (let i = 0; i < 2; i++) motes.push({ x: ox + (rng() * 2 - 1) * 26, z: oz + (rng() * 2 - 1) * 26, phase: rng() * 6.283 });
+    const info = { cx, cz, ox, oz, city: false, ocean: true, country: null, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes };
+    if (_infoCache.size > 1400) _infoCache.clear();
+    _infoCache.set(ck, info);
+    return info;
+  }
+  const pal = COUNTRY_PALETTES[reg.pal % COUNTRY_PALETTES.length];
+  const city = isCityChunk(cx, cz);
+
   if (city) {
-    // ---- 建筑：围绕中心广场的 8 个街区 ----
+    // ---- 建筑 + 可进入的民宅：围绕中心广场的 8 个街区 ----
     for (const lz of [-22, 0, 22]) {
       for (const lx of [-22, 0, 22]) {
         if (lx === 0 && lz === 0) continue;
+        const wantHouse = houses.length < 2 ? rng() < 0.92 : (houses.length < 3 && rng() < 0.22);
+        if (wantHouse) {
+          const hs = makeHouseSpec(ox, oz, lx, lz, rng, reg);
+          if (hs) {
+            hs.bidx = houses.length;
+            houses.push(hs);
+            for (const wl of hs.walls) houseWalls.push(wl);
+            footprints.push({ minX: hs.x - hs.w / 2, maxX: hs.x + hs.w / 2, minZ: hs.z - hs.d / 2, maxZ: hs.z + hs.d / 2, house: true, top: hs.y + 3.3 });
+            continue;
+          }
+        }
         if (rng() > 0.84) continue;
         const bx = ox + lx + (rng() - 0.5) * 2.0, bz = oz + lz + (rng() - 0.5) * 2.0;
         const baseH = terrainHeight(bx, bz);
@@ -287,13 +434,14 @@ function chunkInfo(cx, cz) {
         if (terrainHeight(bx - w / 2, bz - d / 2) < 0.3 || terrainHeight(bx + w / 2, bz + d / 2) < 0.3) continue;
         let H = 10 + rng() * 12;
         if (rng() < 0.28) H += 9 + rng() * 14;
+        const by = Math.min(baseH, terrainHeight(bx + w * 0.3, bz + d * 0.3)) - 1.2;
         buildings.push({
-          x: bx, z: bz, w, d, h: H, y: Math.min(baseH, terrainHeight(bx + w * 0.3, bz + d * 0.3)) - 1.2,
-          color: BLD_COLORS[Math.floor(rng() * BLD_COLORS.length)],
-          accent: ACCENT_COLORS[Math.floor(rng() * ACCENT_COLORS.length)],
+          x: bx, z: bz, w, d, h: H, y: by,
+          color: pal.bld[Math.floor(rng() * pal.bld.length)],
+          accent: pal.acc[Math.floor(rng() * pal.acc.length)],
           lit: rng()
         });
-        footprints.push({ minX: bx - w / 2, maxX: bx + w / 2, minZ: bz - d / 2, maxZ: bz + d / 2 });
+        footprints.push({ minX: bx - w / 2, maxX: bx + w / 2, minZ: bz - d / 2, maxZ: bz + d / 2, top: by + H + 0.5 });
       }
     }
     // ---- 中心广场：喷泉水源 + 信号塔 ----
@@ -322,6 +470,24 @@ function chunkInfo(cx, cz) {
         humans.push({ x, z });
         placed = true;
       }
+    }
+    // ---- 医护人员：1~2 个（白大褂 + 红十字） ----
+    const nMed = 1 + (rng() < 0.5 ? 1 : 0);
+    for (let i = 0; i < nMed; i++) {
+      for (let a = 0; a < 16; a++) {
+        const p = pickOpen(ox, oz, rng, footprints, 5, 25, 0.55);
+        if (!p) continue;
+        if (humans.some(h => dist2D(h.x, h.z, p.x, p.z) < 2.8)) continue;
+        if (dist2D(p.x, p.z, tx, tz) < 3.4) continue;
+        humans.push({ x: p.x, z: p.z, kind: 'medic' });
+        break;
+      }
+    }
+    // ---- 每户民宅 1 名住户（躲在屋里，进房子才能接触感染） ----
+    for (const hs of houses) {
+      const rx = hs.ix0 + 0.7 + rng() * Math.max(0.2, hs.ix1 - hs.ix0 - 1.4);
+      const rz = hs.iz0 + 0.7 + rng() * Math.max(0.2, hs.iz1 - hs.iz0 - 1.4);
+      humans.push({ x: rx, z: rz, home: hs.bidx });
     }
     // ---- 动物：1 狗 + 2 鸟 ----
     const dp = pickOpen(ox, oz, rng, footprints, 7, 25, 0.55);
@@ -367,6 +533,11 @@ function chunkInfo(cx, cz) {
       const p = pickOpen(ox, oz, rng, footprints, 3, 27, 0.5);
       if (p) humans.push({ x: p.x, z: p.z });
     }
+    // 野外偶尔有 1 名巡回医护人员
+    if (rng() < 0.3) {
+      const p = pickOpen(ox, oz, rng, footprints, 6, 26, 0.5);
+      if (p) humans.push({ x: p.x, z: p.z, kind: 'medic' });
+    }
     const gp = pickOpen(ox, oz, rng, footprints, 4, 26, 0.5);
     if (gp) animals.push({ type: rng() < 0.5 ? 'rat' : 'dog', x: gp.x, z: gp.z });
     if (rng() < 0.62) {
@@ -384,7 +555,7 @@ function chunkInfo(cx, cz) {
     if (p) motes.push({ x: p.x, z: p.z, phase: rng() * 6.283 });
   }
 
-  const info = { cx, cz, ox, oz, city, buildings, footprints, trees, rocks, humans, animals, sources, tower, motes };
+  const info = { cx, cz, ox, oz, city, ocean: false, country: reg, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes };
   if (_infoCache.size > 1400) _infoCache.clear();
   _infoCache.set(ck, info);
   return info;
@@ -399,7 +570,7 @@ function ensureChunkMem(cx, cz) {
     m = {
       humansTotal: info.humans.length, exposed: 0, zombies: 0,
       waterInf: info.sources.map(() => false), towerInf: false,
-      animalsInf: 0, animalsTotal: info.animals.length
+      animalsInf: 0, animalsTotal: info.animals.length, medicsDown: 0
     };
     S.chunkMem[key] = m;
     return m;
@@ -415,5 +586,6 @@ function ensureChunkMem(cx, cz) {
   if (typeof m.animalsTotal !== 'number' || m.animalsTotal < 0) m.animalsTotal = info.animals.length;
   if (m.exposed + m.zombies > m.humansTotal) m.exposed = Math.max(0, m.humansTotal - m.zombies);
   if (m.animalsInf > m.animalsTotal) m.animalsInf = m.animalsTotal;
+  if (typeof m.medicsDown !== 'number' || m.medicsDown < 0) m.medicsDown = 0;
   return m;
 }

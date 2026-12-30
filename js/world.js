@@ -5,9 +5,9 @@
  * ========================================================================= */
 let renderer, scene, camera, dirLight, hemiLight;
 let sky, skyMat, stars, starsMat, clouds, cloudMat;
-let MAT_TERRAIN, MAT_SOLID, MAT_NEON, MAT_WATER, MAT_SRC_IDLE, MAT_SRC_INF, MAT_TOWER_IDLE, MAT_TOWER_INF, MAT_MOTE, WATER_GEO;
+let MAT_TERRAIN, MAT_SOLID, MAT_NEON, MAT_WATER, MAT_OCEAN, MAT_SRC_IDLE, MAT_SRC_INF, MAT_TOWER_IDLE, MAT_TOWER_INF, MAT_MOTE, WATER_GEO;
 let softTex;
-let torsoIM, headIM, legsIM, animalBodyIM, animalHeadIM;
+let torsoIM, headIM, legsIM, crossIM, animalBodyIM, animalHeadIM;
 let playerGroup, playerSpinner, playerCore, playerGlow, playerLight, playerCoreMat, playerSpikeMat, playerGlowMat;
 let sparkSys, mistSys, ringPool = [], ringCursor = 0;
 let droneAssets = null;
@@ -22,7 +22,7 @@ const CLOUD_R = 280;
 let cloudT = 0;
 
 /* ---------------- 调色板（实例化颜色） ---------------- */
-let H_SHIRT, H_SKIN, HZ_TORSO, HZ_HEAD, HE_TORSO, HE_HEAD, HZ_LEGS, HE_LEGS, H_LEGS;
+let H_SHIRT, H_SKIN, HZ_TORSO, HZ_HEAD, HE_TORSO, HE_HEAD, HZ_LEGS, HE_LEGS, H_LEGS, H_MEDIC_TORSO, H_MEDIC_LEGS, C_CROSS;
 let C_AN_BIRD, C_AN_BIRD_HEAD, C_AN_DOG, C_AN_DOG_HEAD, C_AN_RAT, C_AN_RAT_HEAD, C_AN_INF, C_AN_INF_HEAD;
 let TC;
 
@@ -62,6 +62,9 @@ function initThree() {
   HZ_LEGS = new THREE.Color('#2b2626');
   HE_LEGS = new THREE.Color('#4a4a55');
   H_LEGS = new THREE.Color('#26364d');
+  H_MEDIC_TORSO = new THREE.Color('#f4f7fa');
+  H_MEDIC_LEGS = new THREE.Color('#9fc4dd');
+  C_CROSS = new THREE.Color('#ff3b4e');
   C_AN_BIRD = new THREE.Color('#d5dde6'); C_AN_BIRD_HEAD = new THREE.Color('#ffd24a');
   C_AN_DOG = new THREE.Color('#9a7650'); C_AN_DOG_HEAD = new THREE.Color('#7c5a3c');
   C_AN_RAT = new THREE.Color('#7a756e'); C_AN_RAT_HEAD = new THREE.Color('#8f8880');
@@ -199,6 +202,7 @@ function initMaterialsAndTemplates() {
   MAT_SOLID = new THREE.MeshLambertMaterial({ vertexColors: true });
   MAT_NEON = new THREE.MeshBasicMaterial({ vertexColors: true });
   MAT_WATER = new THREE.MeshLambertMaterial({ color: '#1f86b4', transparent: true, opacity: 0.72, depthWrite: false });
+  MAT_OCEAN = new THREE.MeshLambertMaterial({ color: '#1a5f9e', transparent: true, opacity: 0.9, depthWrite: false });
   WATER_GEO = new THREE.PlaneGeometry(CHUNK, CHUNK, 1, 1);
   WATER_GEO.rotateX(-Math.PI / 2);
 
@@ -224,6 +228,14 @@ function initInstanced() {
     im.count = 0;
     scene.add(im);
   });
+  // 医护人员胸前红十字
+  crossIM = new THREE.InstancedMesh(new THREE.BoxGeometry(0.3, 0.3, 0.07), matH, MAX_HUMANS);
+  crossIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  crossIM.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_HUMANS * 3), 3);
+  crossIM.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  crossIM.frustumCulled = false;
+  crossIM.count = 0;
+  scene.add(crossIM);
   const matA = new THREE.MeshLambertMaterial({ color: '#ffffff' });
   animalBodyIM = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), matA, MAX_ANIMALS);
   animalHeadIM = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), matA, MAX_ANIMALS);
@@ -410,6 +422,131 @@ function terrainColor(h, lx, lz, city, out) {
   out.b = clamp(out.b * (1 + n), 0, 1);
 }
 
+/* =========================================================================
+ * 可进入的民宅：外壳（墙/门框/屋顶，进屋后隐藏）+ 地板家具（永远可见）
+ * ========================================================================= */
+function addHouseGeometry(Bs, Bn, Bh, ox, oz, h) {
+  const lx = h.x - ox, lz = h.z - oz, y = h.y;
+  const dx = h.w / 2, dz = h.d / 2;
+  const x0 = lx - dx, x1 = lx + dx, z0 = lz - dz, z1 = lz + dz;
+  const box = (B, x, yy, z, w, hh, d, col) => addTpl(B, TPL.box, x, yy, z, w, hh, d, col, 0);
+  const side = h.side, DHW = HOUSE_DOOR_HW, WH = 3.0;
+
+  /* ---- 外壳：四面墙（门那面留门洞 + 门楣） ---- */
+  const segZ = (x, za, zb) => { if (zb - za > 0.08) box(Bh, x, y + WH / 2, (za + zb) / 2, 0.26, WH, zb - za, h.wallC); };
+  const segX = (z, xa, xb) => { if (xb - xa > 0.08) box(Bh, (xa + xb) / 2, y + WH / 2, z, xb - xa, WH, 0.26, h.wallC); };
+  if (side === 'x-') { segZ(x0, z0, lz - DHW); segZ(x0, lz + DHW, z1); box(Bh, x0, y + 2.15 + 0.425, lz, 0.26, 0.85, DHW * 2, h.wallC); } else segZ(x0, z0, z1);
+  if (side === 'x+') { segZ(x1, z0, lz - DHW); segZ(x1, lz + DHW, z1); box(Bh, x1, y + 2.15 + 0.425, lz, 0.26, 0.85, DHW * 2, h.wallC); } else segZ(x1, z0, z1);
+  if (side === 'z-') { segX(z0, x0, lx - DHW); segX(z0, lx + DHW, x1); box(Bh, lx, y + 2.15 + 0.425, z0, DHW * 2, 0.85, 0.26, h.wallC); } else segX(z0, x0, x1);
+  if (side === 'z+') { segX(z1, x0, lx - DHW); segX(z1, lx + DHW, x1); box(Bh, lx, y + 2.15 + 0.425, z1, DHW * 2, 0.85, 0.26, h.wallC); } else segX(z1, x0, x1);
+  // 踢脚线基座（深色，房子轮廓更立体）
+  box(Bh, lx, y + 0.16, lz, h.w + 0.34, 0.32, h.d + 0.34, '#6d6259');
+
+  /* ---- 门框 + 敞开的门板 ---- */
+  const dlx = h.door.x - ox, dlz = h.door.z - oz, ox2 = h.door.ox, oz2 = h.door.oz;
+  const tx = -oz2, tz = ox2; // 门洞切线方向
+  const onX = (side === 'x-' || side === 'x+');
+  box(Bh, dlx, y + 2.24, dlz, onX ? 0.36 : DHW * 2 + 0.2, 0.2, onX ? DHW * 2 + 0.2 : 0.36, h.doorC);
+  box(Bh, dlx + tx * (DHW + 0.06), y + 1.12, dlz + tz * (DHW + 0.06), onX ? 0.32 : 0.2, 2.24, onX ? 0.2 : 0.32, h.doorC);
+  box(Bh, dlx - tx * (DHW + 0.06), y + 1.12, dlz - tz * (DHW + 0.06), onX ? 0.32 : 0.2, 2.24, onX ? 0.2 : 0.32, h.doorC);
+  // 向外敞开的门板
+  {
+    const hx = dlx + tx * DHW, hz = dlz + tz * DHW;
+    box(Bh, hx + ox2 * 0.44, y + 1.06, hz + oz2 * 0.44, onX ? 0.88 : 0.1, 2.08, onX ? 0.1 : 0.88, h.doorC);
+  }
+
+  /* ---- 屋顶（两层坡顶 + 烟囱） ---- */
+  box(Bh, lx, y + WH + 0.13, lz, h.w + 1.0, 0.26, h.d + 1.0, h.roofC);
+  box(Bh, lx, y + WH + 0.43, lz, h.w * 0.62, 0.36, h.d * 0.62, h.roofC);
+  if ((h.theme & 1) === 1) box(Bh, lx + dx * 0.52, y + WH + 0.72, lz - dz * 0.42, 0.52, 1.15, 0.52, '#7a6a5e');
+  // 门廊雨棚
+  box(Bh, dlx + ox2 * 0.55, y + 2.52, dlz + oz2 * 0.55, onX ? 0.95 : DHW * 2 + 0.5, 0.12, onX ? DHW * 2 + 0.5 : 0.95, h.trimC);
+
+  /* ---- 窗（霓虹暖光）+ 门口地垫 + 吸顶灯 ---- */
+  const winC = '#ffd98a';
+  if (side !== 'z-') { box(Bn, lx - dx * 0.38, y + 1.72, z0 - 0.15, 1.25, 0.72, 0.06, winC); box(Bn, lx + dx * 0.38, y + 1.72, z0 - 0.15, 1.25, 0.72, 0.06, winC); }
+  if (side !== 'z+') { box(Bn, lx - dx * 0.38, y + 1.72, z1 + 0.15, 1.25, 0.72, 0.06, winC); box(Bn, lx + dx * 0.38, y + 1.72, z1 + 0.15, 1.25, 0.72, 0.06, winC); }
+  if (side !== 'x-') { box(Bn, x0 - 0.15, y + 1.72, lz - dz * 0.38, 0.06, 0.72, 1.25, winC); box(Bn, x0 - 0.15, y + 1.72, lz + dz * 0.38, 0.06, 0.72, 1.25, winC); }
+  if (side !== 'x+') { box(Bn, x1 + 0.15, y + 1.72, lz - dz * 0.38, 0.06, 0.72, 1.25, winC); box(Bn, x1 + 0.15, y + 1.72, lz + dz * 0.38, 0.06, 0.72, 1.25, winC); }
+  box(Bn, dlx + ox2 * 0.58, y + 0.055, dlz + oz2 * 0.58, onX ? 0.62 : 1.5, 0.05, onX ? 1.5 : 0.62, h.trimC);
+  box(Bn, lx, y + 2.86, lz, 0.52, 0.07, 0.52, '#fff0c0');
+
+  /* ---- 室内：地板 + 地毯 + 各主题家具 ---- */
+  const FY = y + 0.12;
+  const floorCols = ['#a9773f', '#9c6c3e', '#cfd6d8', '#b98a56', '#8f6a45'];
+  box(Bs, lx, y + 0.06, lz, h.w - 0.05, 0.14, h.d - 0.05, floorCols[h.theme % 5]);
+  const ix0 = lx - dx + 0.55, ix1 = lx + dx - 0.55, iz0 = lz - dz + 0.55, iz1 = lz + dz - 0.55;
+  const th = h.theme % 5;
+  if (th === 0) { // 客厅
+    box(Bs, lx, FY + 0.02, lz, 2.5, 0.035, 1.75, '#c85a6a');
+    box(Bs, lx - 0.55, FY + 0.21, iz1 - 0.42, 2.0, 0.42, 0.78, '#4f7fbf');
+    box(Bs, lx - 0.55, FY + 0.56, iz1 - 0.12, 2.0, 0.55, 0.22, '#3f6aa8');
+    box(Bs, lx - 0.55, FY + 0.21, iz0 + 0.28, 1.5, 0.42, 0.4, '#2c2f36');
+    box(Bn, lx - 0.55, FY + 1.05, iz0 + 0.34, 1.3, 0.65, 0.06, '#8fe8ff');
+    box(Bs, lx - 0.55, FY + 0.16, lz - 0.15, 1.0, 0.32, 0.6, '#7a5a3a');
+    box(Bs, lx + 1.85, FY + 0.78, iz1 - 0.45, 0.07, 1.56, 0.07, '#5a5a5a');
+    box(Bn, lx + 1.85, FY + 1.66, iz1 - 0.45, 0.42, 0.3, 0.42, '#ffe08a');
+  } else if (th === 1) { // 卧室
+    box(Bs, lx, FY + 0.02, lz, 1.5, 0.035, 1.15, '#6a7fc8');
+    box(Bs, lx - 0.75, FY + 0.18, iz1 - 0.9, 2.0, 0.36, 1.5, '#7a5a3a');
+    box(Bs, lx - 0.75, FY + 0.47, iz1 - 0.9, 1.9, 0.22, 1.42, '#eef2f5');
+    box(Bs, lx - 0.28, FY + 0.61, iz1 - 0.9, 1.2, 0.08, 1.46, '#c85a6a');
+    box(Bs, lx - 1.45, FY + 0.64, iz1 - 0.9, 0.5, 0.14, 0.55, '#ffffff');
+    box(Bs, lx + 0.52, FY + 0.25, iz1 - 0.32, 0.52, 0.5, 0.52, '#8a6a4a');
+    box(Bn, lx + 0.52, FY + 0.63, iz1 - 0.32, 0.24, 0.26, 0.24, '#ffe08a');
+    box(Bs, lx + dx - 1.05, FY + 0.95, iz0 + 0.38, 1.3, 1.9, 0.55, '#7a5a3a');
+  } else if (th === 2) { // 厨房餐厅
+    box(Bs, lx, FY + 0.02, lz, 1.5, 0.035, 1.05, '#e2c15a');
+    box(Bs, lx - 0.9, FY + 0.425, iz0 + 0.35, 2.2, 0.85, 0.62, '#d8dde0');
+    box(Bs, lx - 1.35, FY + 0.875, iz0 + 0.35, 0.75, 0.05, 0.5, '#2e3236');
+    box(Bs, lx + dx - 1.0, FY + 0.925, iz0 + 0.42, 0.78, 1.85, 0.72, '#e8eef2');
+    box(Bs, lx - 0.5, FY + 0.72, lz + 0.45, 1.5, 0.1, 0.95, '#b0784a');
+    box(Bs, lx - 0.5, FY + 0.35, lz + 0.45, 0.22, 0.7, 0.22, '#8a5a36');
+    for (const sgn of [-1, 1]) {
+      box(Bs, lx - 0.5, FY + 0.46, lz + 0.45 + sgn * 0.82, 0.44, 0.08, 0.44, '#b5563a');
+      box(Bs, lx - 0.5, FY + 0.72, lz + 0.45 + sgn * 1.0, 0.44, 0.52, 0.08, '#b5563a');
+    }
+    box(Bn, lx - 0.5, FY + 2.3, lz + 0.45, 0.36, 0.2, 0.36, '#ffe08a');
+  } else if (th === 3) { // 儿童房
+    box(Bs, lx, FY + 0.02, lz, 2.3, 0.035, 1.65, '#ffb4a2');
+    box(Bs, lx - 0.9, FY + 0.18, iz1 - 0.75, 1.55, 0.36, 1.1, '#8fd3ff');
+    box(Bs, lx - 0.9, FY + 0.36, iz1 - 0.75, 1.45, 0.16, 1.0, '#ffffff');
+    box(Bs, lx - 0.55, FY + 0.47, iz1 - 0.75, 0.8, 0.06, 1.04, '#ffd166');
+    box(Bs, lx - 1.45, FY + 0.5, iz1 - 0.75, 0.4, 0.1, 0.45, '#ff9ecb');
+    box(Bs, lx + dx - 1.05, FY + 0.275, iz0 + 0.42, 0.9, 0.55, 0.55, '#f2a65a');
+    const blkC = ['#ff6f61', '#ffd166', '#6bd4a8', '#7aa8ff'];
+    const blkPos = [[lx + 0.35, lz + 0.25], [lx + 0.72, lz - 0.05], [lx + 0.2, lz - 0.35], [lx + 0.55, lz + 0.62]];
+    for (let i = 0; i < 4; i++) box(Bs, blkPos[i][0], FY + 0.13, blkPos[i][1], 0.26, 0.26, 0.26, blkC[i]);
+    const balC = ['#ff6f61', '#ffd166', '#7aa8ff'];
+    for (let i = 0; i < 3; i++) {
+      const bx = lx - 0.4 + i * 0.72, bz = iz1 - 0.75 - i * 0.28, by = FY + 2.0 + (i % 2) * 0.22;
+      box(Bs, bx, by, bz, 0.26, 0.26, 0.26, balC[i]);
+      box(Bn, bx, by - 0.55, bz, 0.03, 1.0, 0.03, '#f4f7fa');
+    }
+  } else { // 书房 + 绿植
+    box(Bs, lx, FY + 0.02, lz, 2.0, 0.035, 1.25, '#5a9a6a');
+    box(Bs, lx - 0.6, FY + 0.72, iz0 + 0.58, 1.6, 0.1, 0.78, '#8a5f3a');
+    box(Bs, lx - 1.3, FY + 0.36, iz0 + 0.58, 0.1, 0.7, 0.68, '#6f4a2c');
+    box(Bs, lx + 0.1, FY + 0.36, iz0 + 0.58, 0.1, 0.7, 0.68, '#6f4a2c');
+    box(Bs, lx - 0.6, FY + 0.46, iz0 + 1.28, 0.46, 0.08, 0.46, '#4a6b8a');
+    box(Bs, lx - 0.6, FY + 0.74, iz0 + 1.48, 0.46, 0.5, 0.08, '#4a6b8a');
+    box(Bs, lx + 0.25, FY + 0.95, iz1 - 0.35, 1.45, 1.9, 0.42, '#6b4a32');
+    const bkC = ['#c85a6a', '#5a8fc8', '#e2c15a'];
+    for (let i = 0; i < 3; i++) box(Bs, lx + 0.25, FY + 0.55 + i * 0.5, iz1 - 0.52, 1.25, 0.26, 0.32, bkC[i]);
+    for (const sgn of [-1, 1]) {
+      const px = lx + sgn * (dx - 1.0), pz = lz + sgn * 0.55;
+      box(Bs, px, FY + 0.17, pz, 0.38, 0.34, 0.38, '#a85a3a');
+      addTpl(Bs, TPL.ico, px, FY + 0.88, pz, 0.95, 1.05, 0.95, '#3f9a55', sgn * 0.5);
+    }
+  }
+  // 小盆栽点缀（不是书房也放一盆）
+  if (th !== 4) {
+    const px = lx + dx - 0.85, pz = iz1 - 0.35;
+    box(Bs, px, FY + 0.15, pz, 0.3, 0.3, 0.3, '#a85a3a');
+    addTpl(Bs, TPL.ico, px, FY + 0.66, pz, 0.72, 0.8, 0.72, '#3f9a55', 0.3);
+  }
+}
+
 function buildChunk(cx, cz) {
   const key = cx + ',' + cz;
   if (W.chunks.has(key)) return W.chunks.get(key);
@@ -455,14 +592,15 @@ function buildChunk(cx, cz) {
   const disposables = [terrainGeo];
 
   if (minH < 0.42) {
-    const wm = new THREE.Mesh(WATER_GEO, MAT_WATER);
+    const wm = new THREE.Mesh(WATER_GEO, info.ocean ? MAT_OCEAN : MAT_WATER);
     wm.position.set(0, 0.02, 0);
     wm.renderOrder = 1;
     group.add(wm);
   }
 
   /* ---- 静态合并网格：建筑 / 树 / 石头 / 喷泉 / 信号塔 ---- */
-  const Bs = newBuilder(), Bn = newBuilder();
+  const Bs = newBuilder(), Bn = newBuilder(), Bh = newBuilder();
+  for (const h of info.houses) addHouseGeometry(Bs, Bn, Bh, ox, oz, h);
   for (const b of info.buildings) {
     const lx = b.x - ox, lz = b.z - oz;
     addTpl(Bs, TPL.box, lx, b.y + b.h / 2, lz, b.w, b.h, b.d, b.color, 0);
@@ -518,9 +656,13 @@ function buildChunk(cx, cz) {
   if (solidGeo) { const m = new THREE.Mesh(solidGeo, MAT_SOLID); group.add(m); disposables.push(solidGeo); }
   const neonGeo = finalizeBuilder(Bn);
   if (neonGeo) { const m = new THREE.Mesh(neonGeo, MAT_NEON); group.add(m); disposables.push(neonGeo); }
+  // 民宅外壳（墙/门/屋顶）：玩家进入本区块的屋子时隐藏，方便看清室内装饰
+  let shellMesh = null;
+  const shellGeo = finalizeBuilder(Bh);
+  if (shellGeo) { shellMesh = new THREE.Mesh(shellGeo, MAT_SOLID); group.add(shellMesh); disposables.push(shellGeo); }
 
   const ch = {
-    cx, cz, key, ox, oz, info, mem, group, footprints: info.footprints,
+    cx, cz, key, ox, oz, info, mem, group, footprints: info.footprints, shellMesh, houseOcc: info.houses.map(() => 0),
     humans: [], animals: [], sources: [], tower: null, motes: [], disposables
   };
 
@@ -528,14 +670,32 @@ function buildChunk(cx, cz) {
   const total = info.humans.length;
   const zN = Math.min(mem.zombies, total);
   const eN = Math.min(mem.exposed, total - zN);
+  let medLeft = mem.medicsDown | 0;
   for (let i = 0; i < total; i++) {
     const hp = info.humans[i];
     const state = i < zN ? 'zombie' : i < zN + eN ? 'exp' : 'sus';
+    let kind = hp.kind || '';
+    if (kind === 'medic' && medLeft > 0) { medLeft--; kind = ''; }
+    let x = hp.x, z = hp.z, y = terrainHeight(hp.x, hp.z);
+    let indoor = false, houseIdx = -1;
+    if (hp.home !== undefined && hp.home !== null) {
+      const hs = info.houses[hp.home];
+      if (hs) {
+        if (state === 'sus') {
+          indoor = true; houseIdx = hp.home; y = hs.y; ch.houseOcc[hp.home]++;
+        } else {
+          // 读档时如果这名住户已被感染/转化，就把它放到门外
+          x = hs.door.x + hs.door.ox * 1.9; z = hs.door.z + hs.door.oz * 1.9; y = terrainHeight(x, z);
+        }
+      }
+    }
     const h = {
-      id: W.nextId++, chunk: ch, x: hp.x, z: hp.z, y: terrainHeight(hp.x, hp.z), yaw: rand(0, 6.283),
-      state, alive: true, homeX: hp.x, homeZ: hp.z, tx: hp.x, tz: hp.z, wanderTimer: rand(0.2, 2.5),
+      id: W.nextId++, chunk: ch, x, z, y, yaw: rand(0, 6.283),
+      state, alive: true, homeX: x, homeZ: z, tx: x, tz: z, wanderTimer: rand(0.2, 2.5),
       phase: rand(0, 6.283), timer: state === 'exp' ? rand(3, 8) : 0,
-      target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: i % 6
+      target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: i % 6,
+      kind, indoor, houseIdx, cureT: 0, flee: false, fleeT: 0, hideIdx: -1, boat: false, threatT: rand(0, 0.5),
+      threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false
     };
     ch.humans.push(h); W.humans.push(h);
   }
@@ -591,7 +751,7 @@ function buildChunk(cx, cz) {
   /* ---- 生物质光点 ---- */
   for (let i = 0; i < info.motes.length; i++) {
     const mp = info.motes[i];
-    const gy = terrainHeight(mp.x, mp.z);
+    const gy = info.ocean ? 0.3 : terrainHeight(mp.x, mp.z);
     const spr = new THREE.Sprite(MAT_MOTE);
     const baseY = gy + 1.45;
     spr.position.set(mp.x - ox, baseY, mp.z - oz);
@@ -676,6 +836,38 @@ function pointBlocked(x, z, pad) {
   const ch = W.chunks.get(keyFor(x, z));
   if (!ch) return false;
   return insideFootprint(x, z, ch.footprints, pad === undefined ? 0.4 : pad);
+}
+/* 玩家专用碰撞：高楼（低于楼顶时挡住）+ 民宅墙体（低于墙顶时挡住，可从门洞进屋） */
+function playerBlockedAt(x, z, y, pad) {
+  const ch = W.chunks.get(keyFor(x, z));
+  if (!ch) return false;
+  const p = pad === undefined ? 0.4 : pad;
+  const fps = ch.footprints;
+  for (let i = 0; i < fps.length; i++) {
+    const f = fps[i];
+    if (f.house) continue;
+    if (y < (f.top || 999) + 0.55 && x > f.minX - p && x < f.maxX + p && z > f.minZ - p && z < f.maxZ + p) return true;
+  }
+  const ws = ch.info.houseWalls;
+  for (let i = 0; i < ws.length; i++) {
+    const w = ws[i];
+    if (y < w.top + 0.55 && x > w.minX - p && x < w.maxX + p && z > w.minZ - p && z < w.maxZ + p) return true;
+  }
+  return false;
+}
+/* 从楼顶上方下降时，落在楼顶而不是穿进楼里 */
+function roofClampY(x, z, prevY, newY, pad) {
+  const ch = W.chunks.get(keyFor(x, z));
+  if (!ch) return newY;
+  const p = pad === undefined ? 0.4 : pad;
+  const fps = ch.footprints;
+  for (let i = 0; i < fps.length; i++) {
+    const f = fps[i];
+    if (f.house) continue;
+    const top = (f.top || 0) + 0.55;
+    if (prevY >= top && newY < top && x > f.minX - p && x < f.maxX + p && z > f.minZ - p && z < f.maxZ + p) return top;
+  }
+  return newY;
 }
 
 /* =========================================================================
@@ -785,9 +977,11 @@ function updateClouds(t) {
  * ========================================================================= */
 function renderHumans() {
   const n = Math.min(W.humans.length, MAX_HUMANS);
+  let mi = 0;
   for (let i = 0; i < n; i++) {
     const h = W.humans[i];
     const zombie = h.state === 'zombie', exp = h.state === 'exp';
+    const medic = !zombie && !exp && h.kind === 'medic';
     const moving = zombie || exp ? (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25) : (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25);
     const bob = moving ? Math.abs(Math.sin(h.phase)) * 0.045 : 0;
     const baseY = h.y + bob;
@@ -799,25 +993,37 @@ function renderHumans() {
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     legsIM.setMatrixAt(i, dummy.matrix);
-    legsIM.setColorAt(i, zombie ? HZ_LEGS : exp ? HE_LEGS : H_LEGS);
+    legsIM.setColorAt(i, zombie ? HZ_LEGS : exp ? HE_LEGS : medic ? H_MEDIC_LEGS : H_LEGS);
     // 躯干
     dummy.position.set(h.x + fx * lean * 0.55, baseY + 1.02, h.z + fz * lean * 0.55);
     dummy.rotation.set(lean, h.yaw, Math.sin(h.phase * 0.5) * 0.03);
     dummy.updateMatrix();
     torsoIM.setMatrixAt(i, dummy.matrix);
-    torsoIM.setColorAt(i, zombie ? HZ_TORSO[h.cIdx % 3] : exp ? HE_TORSO : H_SHIRT[h.cIdx % H_SHIRT.length]);
+    torsoIM.setColorAt(i, zombie ? HZ_TORSO[h.cIdx % 3] : exp ? HE_TORSO : medic ? H_MEDIC_TORSO : H_SHIRT[h.cIdx % H_SHIRT.length]);
     // 头
     dummy.position.set(h.x + fx * (0.48 + lean), baseY + 1.62, h.z + fz * (0.48 + lean));
     dummy.rotation.set(zombie ? 0.18 : 0, h.yaw, 0);
     dummy.updateMatrix();
     headIM.setMatrixAt(i, dummy.matrix);
     headIM.setColorAt(i, zombie ? HZ_HEAD : exp ? HE_HEAD : H_SKIN[h.cIdx % H_SKIN.length]);
+    if (medic && mi < MAX_HUMANS) {
+      dummy.position.set(h.x + fx * 0.21, baseY + 1.05, h.z + fz * 0.21);
+      dummy.rotation.set(0, h.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      crossIM.setMatrixAt(mi, dummy.matrix);
+      crossIM.setColorAt(mi, C_CROSS);
+      mi++;
+    }
   }
   legsIM.count = torsoIM.count = headIM.count = n;
   legsIM.instanceMatrix.needsUpdate = true; torsoIM.instanceMatrix.needsUpdate = true; headIM.instanceMatrix.needsUpdate = true;
   if (legsIM.instanceColor) legsIM.instanceColor.needsUpdate = true;
   if (torsoIM.instanceColor) torsoIM.instanceColor.needsUpdate = true;
   if (headIM.instanceColor) headIM.instanceColor.needsUpdate = true;
+  crossIM.count = mi;
+  crossIM.instanceMatrix.needsUpdate = true;
+  if (crossIM.instanceColor) crossIM.instanceColor.needsUpdate = true;
 }
 
 function renderAnimals(t) {
@@ -861,6 +1067,12 @@ function updateWorldVisuals(dt, t) {
   renderHumans();
   renderAnimals(t);
   updateSky(dt);
+  // 进屋时隐藏该区块民宅的外壳（墙/屋顶），露出室内装饰
+  for (const ch of W.chunks.values()) {
+    if (!ch.shellMesh) continue;
+    const hide = !!(S.indoors && S.indoors.chunk === ch);
+    if (ch.shellMesh.visible === hide) ch.shellMesh.visible = !hide;
+  }
   // 水源 / 信号塔 / 生物质 光点浮动
   for (let i = 0; i < W.sources.length; i++) {
     const s = W.sources[i];
