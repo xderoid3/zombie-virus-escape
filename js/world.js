@@ -622,6 +622,24 @@ function buildChunk(cx, cz) {
       addTpl(Bn, TPL.box, lx, b.y + b.h + 4.3, lz, 0.36, 0.36, 0.36, '#ff5f5f', 0);
     }
   }
+  // 医院（v2.1）：白墙楼体 + 红色腰带 + 屋顶红十字 + 门廊
+  if (info.hospitals) {
+    for (const hp of info.hospitals) {
+      const lx = hp.x - ox, lz = hp.z - oz;
+      addTpl(Bs, TPL.box, lx, hp.y + hp.h / 2, lz, hp.w, hp.h, hp.d, '#eef3f7', 0);
+      addTpl(Bs, TPL.box, lx, hp.y + hp.h + 0.3, lz, hp.w + 0.9, 0.6, hp.d + 0.9, '#c7d1d9', 0);
+      addTpl(Bn, TPL.box, lx, hp.y + hp.h - 1.0, lz, hp.w + 0.18, 0.55, hp.d + 0.18, '#ff3535', 0);
+      // 屋顶大红十字
+      addTpl(Bn, TPL.box, lx, hp.y + hp.h + 1.55, lz, 4.2, 0.55, 1.15, '#ff3030', 0);
+      addTpl(Bn, TPL.box, lx, hp.y + hp.h + 1.55, lz, 1.15, 0.55, 4.2, '#ff3030', 0);
+      // 窗带 + 正门雨棚（朝 +z）
+      addTpl(Bn, TPL.box, lx, hp.y + 5.2, lz + hp.d / 2 + 0.06, hp.w * 0.8, 0.4, 0.1, '#9fe8ff', 0);
+      addTpl(Bn, TPL.box, lx, hp.y + 5.2, lz - hp.d / 2 - 0.06, hp.w * 0.8, 0.4, 0.1, '#9fe8ff', 0);
+      addTpl(Bs, TPL.box, lx, hp.y + 1.5, lz + hp.d / 2 + 0.12, 3.2, 3.0, 0.32, '#2b3d48', 0);
+      addTpl(Bs, TPL.box, lx, hp.y + 3.4, lz + hp.d / 2 + 0.5, 4.8, 0.38, 1.5, '#dbe2e8', 0);
+      addTpl(Bn, TPL.box, lx, hp.y + 3.95, lz + hp.d / 2 + 0.5, 1.5, 0.12, 0.9, '#ff4040', 0);
+    }
+  }
   for (const t of info.trees) {
     const lx = t.x - ox, lz = t.z - oz, gy = terrainHeight(t.x, t.z), s = t.s;
     addTpl(Bs, TPL.cyl, lx, gy + 1.25 * s, lz, 0.72 * s, 2.5 * s, 0.72 * s, '#5a3d2a', 0);
@@ -668,8 +686,10 @@ function buildChunk(cx, cz) {
 
   /* ---- 人类实体 ---- */
   const total = info.humans.length;
-  const zN = Math.min(mem.zombies, total);
-  const eN = Math.min(mem.exposed, total - zN);
+  // v2.1：特征「丧尸化」未解锁时不得挂载丧尸形态 —— 记忆里的 zombie 一律按暴露者生成
+  const canZombie = featureUnlocked('zombieForm');
+  const zN = canZombie ? Math.min(mem.zombies, total) : 0;
+  const eN = Math.min((mem.exposed | 0) + (canZombie ? 0 : (mem.zombies | 0)), total - zN);
   let medLeft = mem.medicsDown | 0;
   for (let i = 0; i < total; i++) {
     const hp = info.humans[i];
@@ -980,7 +1000,9 @@ function renderHumans() {
   let mi = 0;
   for (let i = 0; i < n; i++) {
     const h = W.humans[i];
-    const zombie = h.state === 'zombie', exp = h.state === 'exp';
+    // v2.1：丧尸外观只在特征「丧尸化」解锁后才会渲染；未解锁的 zombie 实体按暴露者外观绘制
+    const zUnlocked = featureUnlocked('zombieForm');
+    const zombie = h.state === 'zombie' && zUnlocked, exp = h.state === 'exp' || (h.state === 'zombie' && !zUnlocked);
     const medic = !zombie && !exp && h.kind === 'medic';
     const moving = zombie || exp ? (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25) : (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25);
     const bob = moving ? Math.abs(Math.sin(h.phase)) * 0.045 : 0;

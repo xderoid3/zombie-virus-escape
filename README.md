@@ -14,6 +14,16 @@
 - **胜利条件**：累计感染 ≥ 30 且海拔 ≥ 120m → 破界逃逸（可进入无尽模式）。
 - **本地存档**：每 4 秒自动写入 localStorage，刷新/重开可读档继续。
 
+## v2.1 新增（逻辑规则）
+- **特征/进化锁定**：`FEATURE_INFO` 里 12 个特征节点开局全部 `unlocked=false`。`up(id)` 在特征未解锁时恒返回 0 —— 没解锁就不加活性上限 / 紫外线抗性 / 暴露系数 / 尸群加成，也不挂任何能力。读档时 `syncFeaturesFromEvolutions()` 用已买等级还原特征位。
+- **丧尸化是特征**：暴露者潜伏到点不再默认变形。只有解锁「尸群本能」Lv.1（`zombieForm` 特征）后，暴露者到点才会死亡并变成丧尸（丧尸外观 + 追咬）；解锁前暴露者只是稳定携带者（`timer=0`、`carrier=true`，照常计入累计感染）。解锁那一刻场上携带者立刻转化。旧存档里已有丧尸（`zombiesTotal>0`）自动视为已解锁。
+- **气溶胶免疫是特征**：医护的面罩免疫（`aerosolShield`）同样默认不挂载 —— 发现病毒前医护会被气溶胶感染；病毒被发现后人类进入防疫状态，才解锁该特征（空气 Lv.2 前免疫）。
+- **解药研究默认关闭**：`virusDiscovered=false / researchUnlocked=false`，`cure=0`，`cureRatePerSec()` 直接返回 0，`updateCure()` 不计算不增长；HUD 解药条显示「未发现」+ 空条（`.cure-row.undiscovered`）。
+- **医院实体 + 发现触发链**：每座城市生成一栋白墙红腰带、屋顶大红十字的医院（`makeHospitalSpec` / `chunkInfo.hospitals` / `hospitalAt`，出生城市必有），楼体外扩 5m 为「医院区域」。三条触发路径：①病毒本体闯进医院区域（`virus-enter`）；②暴露者/丧尸走进医院区域（`infected-enter` / `zombie-enter`，每步 `updateHospitalDiscovery()` 检测）；③医院区域里发生感染（`exposeHuman` 监听，`infection-in-hospital`）或死亡转化（`turnZombie` 监听，`death-in-hospital`）。触发即 `triggerVirusDiscovery()`：`virusDiscovered=true`、`researchUnlocked=true`、`cure=0` 重新起算、解锁医护面罩特征。没被访问/检测到 → 解药永远不启动。
+- **研发增长规则**：解锁后按原逻辑增长（`(0.045+0.0105×医护池) × (1−0.72×min(1,累计感染/160)) × (1+0.05×本地医护≤6)`，无尽再 ×(1+0.2×波次)），感染越多越慢；100% → 人类胜利（`cureDefeat`）；逃脱成功（`hasEscaped`，含无尽模式破界冲击）后冻结进度。
+- **存档**：新增 `features / virusDiscovered / researchUnlocked / discoveredAt / discoveredBy`；旧档缺字段按「未解锁、未发现」处理，未发现时 `cure` 强制归零。
+- **调试 API**（`window.__ZV__`）：`triggerDiscovery(how)`、`hospitalAt(x,z)`、`hospitalsInChunk(cx,cz)`、`featureUnlocked(id)`、`unlockFeature(id)`；`state()` 增加 `discovered / research / discoveredBy / features / inHospital / zombiesForm`。
+
 ## v2.0 新增
 - **医护人员**：白大褂 + 红十字，会主动跑去给暴露者「治疗」（累计 5 秒救回 1 人）；感染医护人员会让全人类解药研发池 -1，Lv.1 时对你释放的气溶胶免疫。
 - **人类解药**：左上角 💉 解药条持续上涨（感染的人越多研发越慢），到 100% 人类获胜、病毒失败；破界逃逸（非无尽）后解药冻结。
@@ -32,5 +42,6 @@
 直接双击 `index.html`，或 `python3 -m http.server 8765` 后访问 `http://127.0.0.1:8765/`。
 
 ## 版本
+v2.1（特征默认未解锁 / 解药默认关闭 / 医院发现触发链 / 丧尸化与气溶胶免疫改为特征节点）——在 v2.0 基础上收紧逻辑规则，存档格式向下兼容（v1、v2.0 存档可继续读取）。
 v2.0（跨国大海 / 民宅室内 / 医护人员与解药 / 人类逃亡 / 瞬移 / 倍速 / 无尽模式）——在 v1.0 基础上迭代，存档格式保持兼容（v1 存档可继续读取）。
 v1.0

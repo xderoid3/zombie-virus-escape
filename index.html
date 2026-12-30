@@ -4,10 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#06100c" />
-<meta name="description" content="丧尸病毒：无限逃逸 v2.0 —— 3D 无边界丧尸病毒进化游戏。寄生或自由生存，通过触摸、揉眼、水源、空气、动物与网络传播；有跨国大海、民宅室内、医护人员解药、人类逃亡、120 秒瞬移、0.25×/2× 倍速与无尽模式。" />
+<meta name="description" content="丧尸病毒：无限逃逸 v2.1 —— 3D 无边界丧尸病毒进化游戏。寄生或自由生存，通过触摸、揉眼、水源、空气、动物与网络传播；有医院发现链、默认关闭的解药研究、特征解锁、跨国大海、民宅室内、人类逃亡、120 秒瞬移、0.25×/2× 倍速与无尽模式。" />
 <title>丧尸病毒：无限逃逸 · 3D 无界进化</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308100c'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%2388ff3c'/%3E%3Ccircle cx='26' cy='28' r='4' fill='%2308100c'/%3E%3Ccircle cx='39' cy='31' r='3' fill='%2308100c'/%3E%3Cpath d='M24 40 Q32 46 41 39' stroke='%2308100c' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="style.css?v=2.0" />
+<link rel="stylesheet" href="style.css?v=2.1" />
 </head>
 <body>
 <canvas id="game"></canvas>
@@ -17,12 +17,12 @@
 <!-- ===================== HUD ===================== -->
 <div id="hud" class="hidden">
   <div class="hud-tl glass">
-    <div class="hud-mode"><span class="brand-mini">ZV</span><span id="hudMode">寄生型</span><span class="ver-pill" id="verTagHud">v2.0</span></div>
+    <div class="hud-mode"><span class="brand-mini">ZV</span><span id="hudMode">寄生型</span><span class="ver-pill" id="verTagHud">v2.1</span></div>
     <div class="bar-wrap">
       <div class="bar-label"><span>活性</span><b id="hpText">100</b></div>
       <div class="bar hp"><i id="hpFill" style="width:100%"></i></div>
     </div>
-    <div class="cure-row" title="人类解药研发进度：到 100% 人类就会赢得这场战争">
+    <div class="cure-row undiscovered" title="人类还没发现病毒：解药研究未启动（感染者/病毒进入医院区域被检测到后才会解锁）。解锁后涨到 100% 人类就会赢得这场战争">
       <span class="cure-ico">💉</span>
       <div class="bar cure"><i id="cureFill" style="width:0%"></i></div>
       <b id="cureText">0%</b>
@@ -109,9 +109,9 @@
   <div class="start-shade"></div>
   <div class="start-wrap">
     <header class="brand">
-      <div class="kicker">ZOMBIE VIRUS · INFINITE ESCAPE <span id="verTag">v2.0</span></div>
+      <div class="kicker">ZOMBIE VIRUS · INFINITE ESCAPE <span id="verTag">v2.1</span></div>
       <h1>丧尸病毒<span>：</span>无限逃逸</h1>
-      <p class="tagline">你是一枚丧尸病毒。在 <b>3D 无边界世界</b>里<b>存活</b>、<b>传播</b>、<b>进化</b>，再冲上 120 米高空<b>破界逃逸</b>。v2.0：跨国大海、民宅室内、医护人员与解药、人类逃亡、瞬移、倍速、无尽模式。</p>
+      <p class="tagline">你是一枚丧尸病毒。在 <b>3D 无边界世界</b>里<b>存活</b>、<b>传播</b>、<b>进化</b>，再冲上 120 米高空<b>破界逃逸</b>。v2.1：特征默认未解锁（尸群本能才解锁丧尸化）、解药研究默认关闭，只有在医院被感染者/病毒闯入检测到后才开始研发；跨国大海、民宅室内、人类逃亡、瞬移、倍速、无尽模式。</p>
     </header>
 
     <div class="start-main">
@@ -124,6 +124,7 @@
           </div>
           <ul>
             <li>开局是游离孢子：靠近人类按 <em>E</em> 蹭到手上，<b>必须被人类触摸</b>才能附着</li>
+            <li>未解锁「尸群本能」前，暴露者只是携带者，不会变成丧尸</li>
             <li>附着后等宿主<b>揉眼睛 / 摸口鼻 / 抓挠</b>，趁隙按 <em>E</em> 侵入</li>
             <li>附着时<b>活性不流失</b>，脱离后更怕紫外线，但擅长潜行</li>
           </ul>
@@ -138,6 +139,7 @@
           </div>
           <ul>
             <li>不寄生也能独立存活：靠近人类按 <em>E</em>，<b>直接接触感染</b></li>
+            <li>所有特征默认未解锁；花 DNA 解锁「尸群本能」后暴露者才死亡并丧尸化</li>
             <li>环境抗性更强：<b>紫外线伤害减半</b>，夜间活性恢复更快</li>
             <li>适合主动出击，但少了宿主遮蔽，要更早学会躲避消杀</li>
           </ul>
@@ -152,7 +154,7 @@
           </div>
           <ul>
             <li>自由型开局，<b>不弹出通关结算</b>：活得越久、感染越多，本机纪录越高</li>
-            <li>世界警报持续升级：无人机更多、冷却更短，人类解药研发也越来越快</li>
+            <li>世界警报持续升级：无人机更多、冷却更短；解药研发同样要等医院发现病毒后才启动</li>
             <li>升上 120m 可发动「<b>破界冲击</b>」拿 +15 DNA；失活或解药完成时结算最佳纪录</li>
           </ul>
           <div class="mc-tags"><span>♾ 无限局</span><span>警报升级</span><span>本机最佳纪录</span><span class="best-tag" id="endlessBest">最佳：暂无纪录</span></div>
@@ -170,7 +172,8 @@
         <span>💾 本地自动存档</span>
         <span>🌊 跨国与大海</span>
         <span>🏠 可进入的各式民宅</span>
-        <span>💉 医护人员研发解药</span>
+        <span>🏥 医院发现 → 解药才启动</span>
+        <span>🔒 特征默认未解锁</span>
         <span>⚡ 120 秒瞬移 1300m</span>
         <span>⏱ 0.25× / 1× / 2× 倍速</span>
         <span>♾ 无尽模式</span>
@@ -240,11 +243,28 @@
           </ul>
         </section>
         <section>
+          <h3>🔒 特征解锁（v2.1：默认全部未解锁）</h3>
+          <ul>
+            <li>所有进化特征开局都是 <b>unlocked=false</b>：没解锁的特征<b>不参与任何判定</b>，不加属性、不改外观、不挂能力。</li>
+            <li>「尸群本能」Lv.1 = 解锁 <b>丧尸化</b>：暴露者潜伏到点才会死亡并变成丧尸（丧尸外观 + 追咬）。<b>解锁前暴露者只是稳定携带者</b>，不会变成丧尸，你已经感染的照常计数。</li>
+            <li>解锁「尸群本能」那一刻，场上所有携带者会立刻转化为丧尸；读档/旧存档有丧尸记录会自动视为已解锁。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>🏥 医院发现链与解药（v2.1：解药默认关闭）</h3>
+          <ul>
+            <li>每个城市（出生城市必有一所）都有一栋<b>白墙红腰带、屋顶大红十字</b>的医院，楼外扩 5 米就是<b>医院区域</b>。</li>
+            <li>开局解药进度恒为 <b>0</b>、研究未解锁（左上角显示「<b>未发现</b>」）。人类未知状态下不会凭空研发。</li>
+            <li>触发发现：<b>你（病毒本体）闯进医院区域</b>，或<b>暴露者/丧尸走进医院区域</b>，或医院区域里发生<b>感染 / 死亡转化 / 异常被检测到</b> → 立刻 <b>virusDiscovered=true</b>、解药研究解锁并从 0% 开始增长。</li>
+            <li>如果医院一直没被访问/没检测到异常，<b>解药研究永久不会启动</b>。发现后：进度冲到 100% → <b>人类胜利、病毒失败</b>；感染人数越多研发越慢；无尽模式下发动「破界冲击」（逃脱成功）后进度冻结。</li>
+          </ul>
+        </section>
+        <section>
           <h3>💉 医护人员与人类解药</h3>
           <ul>
-            <li>城里和野外有穿<b>白大褂、带红十字</b>的医护人员：他们会主动跑去救治暴露者，还会让全人类解药研发变快。</li>
-            <li>左上角的 <b>💉 解药进度</b> 会一直涨到 100% —— 满了就<b>人类胜利、病毒失败</b>。感染的人越多，研发越慢；感染医护人员会让研发池缩水。</li>
-            <li>医护人员 Lv.2 之前对你释放的气溶胶免疫（戴了面罩），直接按 E 接触感染更稳。</li>
+            <li>城里和野外有穿<b>白大褂、带红十字</b>的医护人员：他们会主动跑去救治暴露者，发现病毒后还会让全人类解药研发变快。</li>
+            <li>解药研究<b>解锁后</b>，左上角的 <b>💉 解药进度</b> 才会涨 —— 满了就<b>人类胜利、病毒失败</b>。感染的人越多，研发越慢；感染医护人员会让研发池缩水。</li>
+            <li>医护的<b>气溶胶免疫</b>也是特征节点：病毒被发现后他们才戴上防护面罩（解锁 aerosolShield，空气传播 Lv.2 前气溶胶对他们无效）；发现之前气溶胶照常感染医护。</li>
           </ul>
         </section>
         <section>
@@ -306,7 +326,7 @@
 <script>
 // 资源按顺序加载，带自动重试（GitHub Pages 偶发 503/网络抖动时自动再拉一次）
 (function () {
-  var files = ['vendor/three.min.js?v=2.0', 'js/config.js?v=2.0', 'js/world.js?v=2.0', 'js/game.js?v=2.0'];
+  var files = ['vendor/three.min.js?v=2.1', 'js/config.js?v=2.1', 'js/world.js?v=2.1', 'js/game.js?v=2.1'];
   var i = 0;
   function loadNext() {
     if (i >= files.length) return;

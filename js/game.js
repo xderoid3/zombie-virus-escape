@@ -68,6 +68,8 @@ function boot() {
     },
     doTeleport, cycleSpeed, setSpeed(v) { S.speed = v; updateHUD(true); return S.speed; },
     endlessWave, cureRate: cureRatePerSec, regionAt, chunkInfo, playerBlockedAt, roofClampY,
+    triggerDiscovery: triggerVirusDiscovery, hospitalAt, featureUnlocked, unlockFeature,
+    hospitalsInChunk(cx, cz) { return (chunkInfo(cx, cz).hospitals || []).map(h => ({ x: h.x, z: h.z, w: h.w, d: h.d, h: h.h, zone: h.zone })); },
     attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
     attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
     state() {
@@ -82,6 +84,9 @@ function boot() {
         curCountryId: S.curCountryId, ocean: !!S.curOcean, teleCD: +(S.teleportCooldown || 0).toFixed(1), speed: S.speed,
         endless: !!S.endless, indoor: !!(S.indoors && S.indoors.house), wave: endlessWave(),
         fled: S.stats.fled || 0, cured: S.stats.cured || 0, visited: Object.keys(S.visited || {}).length, stats: Object.assign({}, S.stats),
+        discovered: !!S.virusDiscovered, research: !!S.researchUnlocked, discoveredBy: S.discoveredBy || '',
+        features: Object.assign({}, S.features), inHospital: !!hospitalAt(S.player.x, S.player.z),
+        zombiesForm: W.humans.filter(h => h.alive && h.state === 'zombie').length,
         medicsHere: W.humans.filter(h => h.alive && h.state === 'sus' && h.kind === 'medic').length,
         indoorHumans: W.humans.filter(h => h.alive && h.indoor).length,
         housesLoaded: (() => { let n = 0; for (const ch of W.chunks.values()) n += ch.info.houses.length; return n; })()
@@ -130,7 +135,10 @@ function makeSaveObject() {
     stats: S.stats, droneCooldown: +S.droneCooldown.toFixed(1), hasEscaped: !!S.hasEscaped, chunkMem: S.chunkMem,
     endless: !!S.endless, cure: +S.cure.toFixed(2), medicsPool: S.medicsPool | 0, teleportCooldown: +S.teleportCooldown.toFixed(1),
     speed: S.speed || 1, countryInf: S.countryInf, visited: S.visited, curCountry: S.curCountry, curCountryId: S.curCountryId, curOcean: !!S.curOcean,
-    lastCountryId: S.lastCountryId || null
+    lastCountryId: S.lastCountryId || null,
+    // ---- v2.1 ----
+    features: Object.assign({}, S.features), virusDiscovered: !!S.virusDiscovered, researchUnlocked: !!S.researchUnlocked,
+    discoveredAt: (typeof S.discoveredAt === 'number') ? S.discoveredAt : null, discoveredBy: S.discoveredBy || ''
   };
 }
 function saveGame() {
@@ -215,6 +223,7 @@ function enterAttract() {
   S.infectedTotal = 0; S.zombiesTotal = 0; S.energy = 10; S.activity = 100; S.exposure = 0; S.exposureDelay = 0;
   S.sporeState = 'seeking'; S.rubEvent = null; S.hasEscaped = false; S.droneCooldown = 0;
   S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
+  resetFeatureState();
   S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
   S.endless = false; S.indoors = null; S.wave = 1;
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z };
@@ -248,6 +257,13 @@ function hideAllOverlays() {
   hideBanner();
   if (dom.toasts) dom.toasts.innerHTML = '';
 }
+// v2.1：每局开始清空特征/发现状态（所有特征默认未解锁、解药研究默认关闭）
+function resetFeatureState() {
+  S.evolutions = {};
+  S.features = makeFeatures();
+  S.virusDiscovered = false; S.researchUnlocked = false; S.discoveredAt = null; S.discoveredBy = '';
+  S.cure = 0; S.cureStage = 0;
+}
 function resetStateForRun(mode, seed) {
   S.mode = mode; S.seed = seed | 0; S.time = 0; S.dayTime = 0.36;
   S.activity = 100; S.energy = 10; S.exposure = 0; S.exposureDelay = 0;
@@ -260,6 +276,7 @@ function resetStateForRun(mode, seed) {
   S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
   S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
   S.endless = false; S.indoors = null; S.wave = 1; S.lastCureToast = -99;
+  resetFeatureState();
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z }; S.seedId++;
   W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
   W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false; W.lastZombieToastAt = -99; W.lastBirdToastAt = -99; W.lastMoteToast = -99;
@@ -328,6 +345,12 @@ function loadGame() {
       if (lv > 0) S.evolutions[id] = clamp(lv, 0, UPGRADE_MAP[id].max);
     }
   }
+  // v2.1：特征 / 发现状态恢复（旧存档没有这些字段 → 全部未解锁、未发现；horde>0 或已有丧尸则视为已解锁丧尸化）
+  S.features = (sv.features && typeof sv.features === 'object') ? Object.assign({}, sv.features) : {};
+  S.virusDiscovered = !!sv.virusDiscovered;
+  S.researchUnlocked = !!sv.researchUnlocked && S.virusDiscovered;
+  S.discoveredAt = (typeof sv.discoveredAt === 'number') ? sv.discoveredAt : null;
+  S.discoveredBy = sv.discoveredBy || '';
   S.mode = sv.mode; S.seed = sv.seed | 0; S.time = Math.max(0, +sv.time || 0);
   S.dayTime = ((+sv.dayTime || 0.36) % 1 + 1) % 1;
   S.activity = clamp(+sv.activity || 50, 1, maxActivity());
@@ -344,8 +367,11 @@ function loadGame() {
   S.chunkMem = (sv.chunkMem && typeof sv.chunkMem === 'object') ? sv.chunkMem : {};
   S.hasEscaped = !!sv.hasEscaped;
   S.endless = !!sv.endless;
-  S.cure = clamp(+sv.cure || 0, 0, 100);
+  // v2.1：未发现病毒 → 解药进度强制归零；已发现才恢复存档进度
+  S.cure = S.virusDiscovered ? clamp(+sv.cure || 0, 0, 100) : 0;
   S.cureStage = S.cure >= 75 ? 3 : S.cure >= 50 ? 2 : S.cure >= 25 ? 1 : 0;
+  if (S.zombiesTotal > 0) { if (!S.features) S.features = {}; S.features.zombieForm = true; }   // 旧档已有丧尸 → 已解锁丧尸化
+  syncFeaturesFromEvolutions();
   S.medicsPool = Math.max(4, typeof sv.medicsPool === 'number' ? sv.medicsPool : MEDIC_POOL0);
   S.teleportCooldown = Math.max(0, +sv.teleportCooldown || 0);
   S.speed = (+sv.speed === 0.25 || +sv.speed === 2) ? +sv.speed : 1;
@@ -876,6 +902,7 @@ function buildGuide(ctx) {
     return '🕸 已附着在宿主手上：活性不会流失，耐心等他揉眼睛 / 摸口鼻（按 F 可脱离）';
   }
   const pre = [];
+  if (!S.virusDiscovered) pre.push('🏥 人类还没发现病毒（解药研究未启动）：感染者或你进入医院区域才会触发发现');
   if (S.indoors) pre.push('🏠 室内：紫外线 -90% · 无人机丢失目标' + (S.indoors.chunk.humans.some(h => h.state === 'sus' && h.indoor) ? ' · 屋里有人躲着，靠近按 E 感染' : ''));
   if (S.cure >= 50 && !S.hasEscaped) pre.push('💉 人类解药已 ' + Math.floor(S.cure) + '%！感染白衣红十字的医护人员可拖慢研发');
   const lead = pre.length ? pre.join(' · ') + ' · ' : '';
@@ -1095,7 +1122,7 @@ function exposeHuman(h, route, opts) {
     S.medicsPool = Math.max(4, (S.medicsPool || MEDIC_POOL0) - 1);
     S.stats.medicsInf = (S.stats.medicsInf || 0) + 1;
     if (mem) mem.medicsDown = (mem.medicsDown || 0) + 1;
-    if (S.time - (W.lastMedicToast || -99) > 3) { W.lastMedicToast = S.time; toast('🩺 一名医护人员被感染！人类解药研发减速', 'gold'); }
+    if (S.time - (W.lastMedicToast || -99) > 3) { W.lastMedicToast = S.time; toast('🩺 一名医护人员被感染！' + (S.virusDiscovered ? '人类解药研发减速' : '人类还没发现病毒，研究尚未启动'), 'gold'); }
   }
   // 躲在屋里的居民被感染：夺门而出
   if (h.indoor) leaveIndoor(h);
@@ -1104,6 +1131,8 @@ function exposeHuman(h, route, opts) {
   if (ctry) S.countryInf[ctry.id] = (S.countryInf[ctry.id] || 0) + 1;
   const sr = route === 'host' ? 'contact' : route;
   registerInfected(sr, opts.bonus || 0);
+  // v2.1：医院区域内发生感染 → 被检测到 → 人类发现病毒、解锁解药研究
+  if (!S.virusDiscovered && !h.indoor && hospitalAt(h.x, h.z)) triggerVirusDiscovery('infection-in-hospital', h.x, h.z);
   // 近处给反馈特效
   const pd = Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z);
   if (pd < 80) {
@@ -1126,6 +1155,8 @@ function leaveIndoor(h) {
   h.tx = h.x; h.tz = h.z; h.flee = true; h.fleeT = 4.5; h.threatT = 0;
 }
 function turnZombie(h) {
+  // v2.1：特征「丧尸化」未解锁 → 不触发死亡/变形判定，也不挂载丧尸外观；暴露者成为稳定携带者等解锁
+  if (!featureUnlocked('zombieForm')) { h.timer = 0; h.carrier = true; return false; }
   if (h.indoor) leaveIndoor(h);
   h.state = 'zombie'; h.timer = 0; h.target = null; h.retarget = rand(0, 0.4); h.cooldown = 0.4; h.tx = h.x; h.tz = h.z; h.wanderTimer = rand(0.2, 1.0);
   const mem = h.chunk && h.chunk.mem;
@@ -1139,6 +1170,9 @@ function turnZombie(h) {
   burstSparks(h.x, h.y + 1.2, h.z, '#8dff3a', 8, 2.4, 0.55, 0);
   pulseEnergy();
   if (S.time - W.lastZombieToastAt > 7) { W.lastZombieToastAt = S.time; toast('🧟 一名暴露者转化成了丧尸！+2 DNA', 'gold'); }
+  // v2.1：医院区域内发生死亡/转化 → 被检测到 → 人类发现病毒
+  if (!S.virusDiscovered && !h.indoor && hospitalAt(h.x, h.z)) triggerVirusDiscovery('death-in-hospital', h.x, h.z);
+  return true;
 }
 function oceanDirNear(x, z) {
   // 从当前位置 16 个方向由近到远找海：返回最近的海岸方向（供居民「逃到海边乘船」用）
@@ -1289,9 +1323,15 @@ function updateHumans(dt) {
         wanderEntity(h, dt, 1.55, 15);
       }
     } else if (h.state === 'exp') {
-      h.timer -= dt;
+      if (!featureUnlocked('zombieForm')) {
+        // v2.1：未解锁「丧尸化」→ 不扣潜伏计时、不触发死亡/变形，暴露者只是稳定携带者（解锁「尸群本能」后立刻转化）
+        if (h.timer > 0) h.timer = 0;
+        h.carrier = true;
+      } else {
+        h.timer -= dt;
+        if (h.timer <= 0) { turnZombie(h); continue; }
+      }
       if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
-      if (h.timer <= 0) { turnZombie(h); continue; }
       if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, 1.2, 12);
     } else if (h.kind === 'medic') {
       // 医护人员：不逃跑，主动拿着解药去救暴露者（6m 内治疗，累计 5 秒治愈）
@@ -1593,7 +1633,8 @@ function tryAerosol() {
     const h = W.humans[i];
     if (h.state !== 'sus') continue;
     if (h.indoor && !(S.indoors && S.indoors.chunk === h.chunk)) continue;
-    if (h.kind === 'medic' && lv < 2) continue; // 医护人员 Lv.1 戴了防护面罩，气溶胶无效
+    // v2.1：气溶胶免疫是特征节点「aerosolShield」—— 只有病毒被发现后（医护戴上防护面罩）才挂载；解锁前气溶胶照常感染医护
+    if (h.kind === 'medic' && featureUnlocked('aerosolShield') && lv < 2) continue;
     const dx = h.x - P.x, dz = h.z - P.z, dy = (h.y + 1) - P.y;
     if (dx * dx + dz * dz + dy * dy * 0.35 <= R * R) {
       if (exposeHuman(h, 'airborne')) hCount++;
@@ -1866,8 +1907,49 @@ function updateCountry() {
     S.lastCountryId = reg.id;
   } else if (!S.lastCountryId) S.lastCountryId = reg.id;
 }
+/* ---------------- v2.1：医院发现触发链 + 解药研究开关 ---------------- */
+function triggerVirusDiscovery(how, hx, hz) {
+  if (S.virusDiscovered) return false;
+  S.virusDiscovered = true; S.researchUnlocked = true;
+  S.discoveredAt = S.time; S.discoveredBy = how || 'hospital';
+  S.cure = 0; S.cureStage = 0; S.lastCureToast = -99;
+  const shield = unlockFeature('aerosolShield');   // 人类进入防疫状态：医护人员戴面罩 → 解锁气溶胶免疫特征
+  if (typeof hx === 'number' && typeof hz === 'number') {
+    spawnRing(hx, Math.max(terrainHeight(hx, hz) + 0.6, 0.6), hz, '#ff5c5c', 9, 1.0);
+    burstSparks(hx, terrainHeight(hx, hz) + 1.4, hz, '#ff6b6b', 10, 3.0, 0.6, 0);
+  }
+  showBanner('🏥 病毒被发现了！', '医院检测到异常 · 人类进入防疫状态：解药研究解锁，从 0% 开始增长（感染者越多越慢）' + (shield ? ' · 医护人员戴上了面罩' : ''), 'danger', 4200);
+  toast('💉 解药研究解锁：进度开始增长，冲到 100% 人类就赢了', 'warn');
+  saveGame(); UI.lastActionKey = ''; UI.lastGuide = '';
+  return true;
+}
+// 每步检测：病毒本体 / 暴露者 / 丧尸进入任意已加载区块的医院区域 → 被发现
+function updateHospitalDiscovery() {
+  if (S.virusDiscovered || S.screen !== 'playing') return false;
+  const P = S.player;
+  for (const ch of W.chunks.values()) {
+    const hs = ch.info.hospitals; if (!hs || !hs.length) continue;
+    for (let k = 0; k < hs.length; k++) {
+      const hp = hs[k], zr = hp.zone || 5;
+      const x0 = hp.x - hp.w / 2 - zr, x1 = hp.x + hp.w / 2 + zr, z0 = hp.z - hp.d / 2 - zr, z1 = hp.z + hp.d / 2 + zr;
+      // ① 病毒本体闯进医院区域（监控/人群看到异常病毒体）
+      if (P.x > x0 && P.x < x1 && P.z > z0 && P.z < z1 && P.y < hp.y + hp.h + 1.5 && P.y > hp.y - 2) return triggerVirusDiscovery('virus-enter', P.x, P.z);
+      // ② 暴露者 / 丧尸进入医院区域 → 感染与异常行为被检测到
+      const hl = ch.humans;
+      for (let i = 0; i < hl.length; i++) {
+        const h = hl[i];
+        if (!h.alive || h.indoor) continue;
+        if (h.state !== 'exp' && h.state !== 'zombie') continue;
+        if (h.x > x0 && h.x < x1 && h.z > z0 && h.z < z1) return triggerVirusDiscovery(h.state === 'zombie' ? 'zombie-enter' : 'infected-enter', h.x, h.z);
+      }
+    }
+  }
+  return false;
+}
 function cureRatePerSec() {
-  if (S.hasEscaped && !S.endless) return 0;
+  // v2.1：解药研究默认关闭 —— 没被医院发现（virusDiscovered / researchUnlocked=false）进度恒 0，人类不能凭空发现病毒
+  if (!S.virusDiscovered || !S.researchUnlocked) return 0;
+  if (S.hasEscaped) return 0;   // 逃脱成功后冻结进度（自由型破界逃逸 / 无尽模式破界冲击之后都冻结）
   const infF = 1 - 0.72 * Math.min(1, S.infectedTotal / 160);
   const pool = Math.max(4, S.medicsPool || MEDIC_POOL0);
   let r = (0.045 + 0.0105 * pool) * infF;
@@ -1878,8 +1960,10 @@ function cureRatePerSec() {
   return r;
 }
 function updateCure(dt) {
+  // v2.1：发现前人类处于未知状态 —— 不计算、不增长，进度恒 0
+  if (!S.virusDiscovered || !S.researchUnlocked) { S.cure = 0; S.cureStage = 0; return; }
   if (S.cure >= 100) return;
-  if (S.hasEscaped && !S.endless) return;
+  if (S.hasEscaped) return;   // 逃脱成功后冻结进度（含无尽模式）
   const r = cureRatePerSec();
   if (r <= 0) return;
   S.cure = Math.min(100, S.cure + r * dt);
@@ -1916,6 +2000,7 @@ function simStep(dt) {
   updateChunksForPlayer();
   updateIndoor();
   updateCountry();
+  updateHospitalDiscovery();
   updateEnvironment(dt);
   if (S.screen !== 'playing') return;
 
@@ -2085,13 +2170,20 @@ function updateHUD() {
   setText(dom.hudMode, UI.touch ? hudTxt.replace(/ · /g, '·') : hudTxt);
   // 国家 / 公海
   setText(dom.countryText, S.curOcean ? '🌊 公海' : (S.curCountry ? '🌍 ' + S.curCountry : '🌍 …'));
-  // 人类解药研发进度
+  // 人类解药研发进度（v2.1：未被医院发现前显示「未发现」，进度条恒 0 且不增长）
   if (dom.cureFill) {
-    const cv = clamp(S.cure || 0, 0, 100);
-    dom.cureFill.style.width = cv.toFixed(1) + '%';
-    if (dom.cureHolder) dom.cureHolder.classList.toggle('hot', cv >= 70);
-    if (dom.cureRow) dom.cureRow.classList.toggle('hot', cv >= 70);
-    setText(dom.cureText, Math.floor(cv) + '%' + (cv >= 70 ? ' ⚠' : ''));
+    if (!S.virusDiscovered) {
+      dom.cureFill.style.width = '0%';
+      if (dom.cureHolder) dom.cureHolder.classList.remove('hot');
+      if (dom.cureRow) { dom.cureRow.classList.remove('hot'); dom.cureRow.classList.add('undiscovered'); }
+      setText(dom.cureText, '未发现');
+    } else {
+      const cv = clamp(S.cure || 0, 0, 100);
+      dom.cureFill.style.width = cv.toFixed(1) + '%';
+      if (dom.cureHolder) dom.cureHolder.classList.toggle('hot', cv >= 70);
+      if (dom.cureRow) { dom.cureRow.classList.remove('undiscovered'); dom.cureRow.classList.toggle('hot', cv >= 70); }
+      setText(dom.cureText, Math.floor(cv) + '%' + (cv >= 70 ? ' ⚠' : ''));
+    }
   }
   // 瞬移 / 倍速按钮
   if (dom.btnTeleport) {
@@ -2250,6 +2342,10 @@ function buyUpgrade(id) {
   const lv = up(id); if (lv >= def.max) return false;
   const cost = def.costs[lv]; if (S.energy < cost) return false;
   S.energy -= cost; S.stats.dnaSpent += cost; S.evolutions[id] = lv + 1;
+  unlockFeature(id);   // v2.1：花 DNA 解锁对应特征节点后，该特征的属性/能力才真正挂载
+  if (id === 'horde' && unlockFeature('zombieForm')) {
+    toast('🧟 特征解锁：丧尸化 —— 暴露者到点死亡并化作丧尸（丧尸外观 + 追咬）', 'gold');
+  }
   if (id === 'membrane') S.activity = Math.min(maxActivity(), S.activity + 25);
   const P = S.player;
   const gy = Math.max(terrainHeight(P.x, P.z) + 0.4, 0.4);

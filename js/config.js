@@ -2,7 +2,7 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '2.0';
+const VERSION = '2.1';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
 const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
@@ -204,6 +204,8 @@ const S = {
   seedId: 0,
   // ---- v2.0 ----
   cure: 0, cureStage: 0, lastCureToast: -99,
+  // ---- v2.1：特征锁定 / 医院发现链 / 解药研究默认关闭 ----
+  features: {}, virusDiscovered: false, researchUnlocked: false, discoveredAt: null, discoveredBy: '',
   medicsPool: MEDIC_POOL0,
   teleportCooldown: 0, speed: 1,
   countryInf: {}, visited: {}, curCountry: null, curCountryId: null, curOcean: false,
@@ -263,9 +265,9 @@ const UPGRADES = [
   },
   {
     id: 'horde', cat: 'trans', icon: '🧟', name: '尸群本能', max: 2, costs: [18, 26],
-    desc: '强化已转化丧尸的追击与撕咬，让尸群自己滚雪球。',
+    desc: '解锁特征「丧尸化」：暴露者潜伏到点死亡并变成丧尸（丧尸外观 + 主动追咬）；并强化丧尸追击与撕咬。',
     next: [
-      '丧尸移速 +35%，追击范围 70m。',
+      '解锁特征「丧尸化」：所有暴露者到点死亡 → 化身丧尸；丧尸移速 +35%，追击范围 70m。',
       '丧尸移速 +70%，追击范围 100m，感染冷却 -45%。'
     ]
   },
@@ -293,7 +295,40 @@ const UPGRADES = [
 const UPGRADE_MAP = {};
 UPGRADES.forEach(u => { UPGRADE_MAP[u.id] = u; });
 
-function up(id) { const lv = S.evolutions[id] | 0; const def = UPGRADE_MAP[id]; return def ? Math.min(lv, def.max) : 0; }
+/* ---------------- 特征节点（v2.1） ----------------
+ * 所有特征默认 unlocked=false：未解锁的特征不参与任何判定（属性 / 外观 / 能力全部不挂载）。
+ *   evolve 类 = UPGRADES 的 10 个节点：在「进化」里花 DNA 解锁，解锁后 up(id) 才会返回等级；
+ *   rule 类   = 事件链解锁：zombieForm（暴露者到点死亡 → 丧尸化外观 + 追咬）、
+ *               aerosolShield（病毒被发现后医护人员戴面罩 → 气溶胶免疫）。 */
+const FEATURE_INFO = {
+  eye: { name: '黏膜渗透', kind: 'evolve' }, water: { name: '水源传播', kind: 'evolve' },
+  air: { name: '空气传播', kind: 'evolve' }, animal: { name: '动物宿主', kind: 'evolve' },
+  net: { name: '网络传播', kind: 'evolve' }, horde: { name: '尸群本能', kind: 'evolve' },
+  uv: { name: '抗紫外外壳', kind: 'evolve' }, membrane: { name: '厚壁休眠', kind: 'evolve' },
+  stealth: { name: '伪装蛋白', kind: 'evolve' }, resist: { name: '消毒抗性', kind: 'evolve' },
+  zombieForm: { name: '丧尸化（死亡判定 + 丧尸外观）', kind: 'rule' },
+  aerosolShield: { name: '气溶胶免疫（医护面罩）', kind: 'rule' }
+};
+const FEATURE_IDS = Object.keys(FEATURE_INFO);
+function makeFeatures() { const o = {}; for (let i = 0; i < FEATURE_IDS.length; i++) o[FEATURE_IDS[i]] = false; return o; }
+function featureUnlocked(id) { return !!(S && S.features && S.features[id]); }
+function unlockFeature(id) {
+  if (!FEATURE_INFO[id]) return false;
+  if (!S.features) S.features = makeFeatures();
+  if (S.features[id]) return false;
+  S.features[id] = true; return true;
+}
+// 读档 / 初始化时对齐特征：evolve 特征跟随已买等级；horde>0 ⇒ 丧尸化；已发现 ⇒ 医护面罩
+function syncFeaturesFromEvolutions() {
+  if (!S.features || typeof S.features !== 'object') S.features = makeFeatures();
+  for (let i = 0; i < FEATURE_IDS.length; i++) { const id = FEATURE_IDS[i]; if (typeof S.features[id] !== 'boolean') S.features[id] = false; }
+  for (const id in UPGRADE_MAP) if ((S.evolutions[id] | 0) > 0) S.features[id] = true;
+  if ((S.evolutions.horde | 0) > 0) S.features.zombieForm = true;
+  if (S.virusDiscovered) S.features.aerosolShield = true;
+  return S.features;
+}
+// 未解锁的特征一律视为 Lv.0：不挂载活性上限 / 紫外线抗性 / 暴露系数 / 尸群加成等任何属性
+function up(id) { if (UPGRADE_MAP[id] && !featureUnlocked(id)) return 0; const lv = S.evolutions[id] | 0; const def = UPGRADE_MAP[id]; return def ? Math.min(lv, def.max) : 0; }
 function upgradeCost(id) { const def = UPGRADE_MAP[id]; const lv = up(id); return lv < def.max ? def.costs[lv] : null; }
 function totalUpgradeLevels() { let n = 0; for (const id in UPGRADE_MAP) n += up(id); return n; }
 function maxActivity() { return 100 + 25 * up('membrane'); }
@@ -388,6 +423,29 @@ function makeHouseSpec(ox, oz, lx, lz, rng, reg) {
     bidx: 0
   };
 }
+/* ---------------- 医院（v2.1 发现病毒的触发区域） ----------------
+ * 白墙 + 红色腰带 + 屋顶红十字；医院区域 = 楼体占地外扩 zone(=5m) 的矩形。
+ * 触发：病毒本体 / 暴露者 / 丧尸进入医院区域，或区域内发生感染、死亡(转化)、异常被检测到 → 人类发现病毒。 */
+function makeHospitalSpec(ox, oz, lx, lz) {
+  const bx = ox + lx, bz = oz + lz;
+  const baseH = terrainHeight(bx, bz);
+  if (baseH < 0.55) return null;
+  const w = 15, d = 11;
+  if (terrainHeight(bx - w / 2, bz - d / 2) < 0.3 || terrainHeight(bx + w / 2, bz + d / 2) < 0.3) return null;
+  if (terrainHeight(bx - w / 2, bz + d / 2) < 0.3 || terrainHeight(bx + w / 2, bz - d / 2) < 0.3) return null;
+  const y = Math.min(baseH, terrainHeight(bx + w * 0.3, bz + d * 0.3)) - 0.8;
+  return { x: bx, z: bz, w, d, h: 8.5, y, zone: 5, name: '医院' };
+}
+function hospitalAt(x, z) {
+  const cx = Math.floor((x + CHUNK / 2) / CHUNK), cz = Math.floor((z + CHUNK / 2) / CHUNK);
+  const info = chunkInfo(cx, cz);
+  if (!info.hospitals || !info.hospitals.length) return null;
+  for (let i = 0; i < info.hospitals.length; i++) {
+    const hp = info.hospitals[i], zr = hp.zone || 5;
+    if (x > hp.x - hp.w / 2 - zr && x < hp.x + hp.w / 2 + zr && z > hp.z - hp.d / 2 - zr && z < hp.z + hp.d / 2 + zr) return hp;
+  }
+  return null;
+}
 function chunkInfo(cx, cz) {
   const ck = (S.seed | 0) + ':' + cx + ',' + cz;
   const cached = _infoCache.get(ck);
@@ -396,13 +454,13 @@ function chunkInfo(cx, cz) {
   const reg = regionAt(ox, oz);
   const r0 = (Math.floor(hash2i(cx * 13 + 7, cz * 17 - 3, ((S.seed | 0) ^ 0x51f15e)) * 4294967296)) >>> 0;
   const rng = mulberry32(r0);
-  const buildings = [], footprints = [], houseWalls = [], houses = [], trees = [], rocks = [], humans = [], animals = [], sources = [], motes = [];
+  const buildings = [], footprints = [], houseWalls = [], houses = [], trees = [], rocks = [], humans = [], animals = [], sources = [], motes = [], hospitals = [];
   let tower = null;
 
   // ---- 公海区块：只有海床、海水与漂浮生物质 ----
   if (reg.ocean) {
     for (let i = 0; i < 2; i++) motes.push({ x: ox + (rng() * 2 - 1) * 26, z: oz + (rng() * 2 - 1) * 26, phase: rng() * 6.283 });
-    const info = { cx, cz, ox, oz, city: false, ocean: true, country: null, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes };
+    const info = { cx, cz, ox, oz, city: false, ocean: true, country: null, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes, hospitals: [] };
     if (_infoCache.size > 1400) _infoCache.clear();
     _infoCache.set(ck, info);
     return info;
@@ -411,10 +469,20 @@ function chunkInfo(cx, cz) {
   const city = isCityChunk(cx, cz);
 
   if (city) {
-    // ---- 建筑 + 可进入的民宅：围绕中心广场的 8 个街区 ----
+    // ---- 建筑 + 可进入的民宅 + 医院：围绕中心广场的 8 个街区 ----
+    const mainCity = (cx === 0 && cz === 0);   // 出生城市必有一所医院
     for (const lz of [-22, 0, 22]) {
       for (const lx of [-22, 0, 22]) {
         if (lx === 0 && lz === 0) continue;
+        // v2.1 医院（发现病毒的触发区域）：主城必出，其余城市每所街区 34% 概率尝试
+        if (hospitals.length === 0 && (mainCity || rng() < 0.34)) {
+          const hp = makeHospitalSpec(ox, oz, lx, lz);
+          if (hp) {
+            hospitals.push(hp);
+            footprints.push({ minX: hp.x - hp.w / 2, maxX: hp.x + hp.w / 2, minZ: hp.z - hp.d / 2, maxZ: hp.z + hp.d / 2, hospital: true, top: hp.y + hp.h + 2.6 });
+            continue;
+          }
+        }
         const wantHouse = houses.length < 2 ? rng() < 0.92 : (houses.length < 3 && rng() < 0.22);
         if (wantHouse) {
           const hs = makeHouseSpec(ox, oz, lx, lz, rng, reg);
@@ -555,7 +623,7 @@ function chunkInfo(cx, cz) {
     if (p) motes.push({ x: p.x, z: p.z, phase: rng() * 6.283 });
   }
 
-  const info = { cx, cz, ox, oz, city, ocean: false, country: reg, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes };
+  const info = { cx, cz, ox, oz, city, ocean: false, country: reg, buildings, footprints, houseWalls, houses, trees, rocks, humans, animals, sources, tower, motes, hospitals };
   if (_infoCache.size > 1400) _infoCache.clear();
   _infoCache.set(ck, info);
   return info;
