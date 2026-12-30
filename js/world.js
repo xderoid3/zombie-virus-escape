@@ -685,15 +685,19 @@ function buildChunk(cx, cz) {
   };
 
   /* ---- 人类实体 ---- */
-  const total = info.humans.length;
+  // v2.2：info.humans 里被沙盒删除的条目（removed=true）跳过；其余保持原有顺序分配 zombie/exp/sus
+  const activeIdx = [];
+  for (let i = 0; i < info.humans.length; i++) { const hp = info.humans[i]; if (hp && !hp.removed) activeIdx.push(i); }
+  const total = activeIdx.length;
   // v2.1：特征「丧尸化」未解锁时不得挂载丧尸形态 —— 记忆里的 zombie 一律按暴露者生成
   const canZombie = featureUnlocked('zombieForm');
   const zN = canZombie ? Math.min(mem.zombies, total) : 0;
   const eN = Math.min((mem.exposed | 0) + (canZombie ? 0 : (mem.zombies | 0)), total - zN);
   let medLeft = mem.medicsDown | 0;
-  for (let i = 0; i < total; i++) {
+  for (let k = 0; k < total; k++) {
+    const i = activeIdx[k];
     const hp = info.humans[i];
-    const state = i < zN ? 'zombie' : i < zN + eN ? 'exp' : 'sus';
+    const state = k < zN ? 'zombie' : k < zN + eN ? 'exp' : 'sus';
     let kind = hp.kind || '';
     if (kind === 'medic' && medLeft > 0) { medLeft--; kind = ''; }
     let x = hp.x, z = hp.z, y = terrainHeight(hp.x, hp.z);
@@ -713,9 +717,9 @@ function buildChunk(cx, cz) {
       id: W.nextId++, chunk: ch, x, z, y, yaw: rand(0, 6.283),
       state, alive: true, homeX: x, homeZ: z, tx: x, tz: z, wanderTimer: rand(0.2, 2.5),
       phase: rand(0, 6.283), timer: state === 'exp' ? rand(3, 8) : 0,
-      target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: i % 6,
+      target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: k % 6,
       kind, indoor, houseIdx, cureT: 0, flee: false, fleeT: 0, hideIdx: -1, boat: false, threatT: rand(0, 0.5),
-      threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false
+      threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i
     };
     ch.humans.push(h); W.humans.push(h);
   }
@@ -796,6 +800,7 @@ function disposeChunkGeo(ch) {
 function unloadChunk(ch) {
   if (!ch || !W.chunks.has(ch.key)) return;
   if (W.attachHost && W.attachHost.chunk === ch) return; // 宿主所在区块暂不卸载
+  if (W.ctlHuman && W.ctlHuman.chunk === ch) return;     // v2.2：当前操控的人类所在区块不卸载
   W.humans = W.humans.filter(h => h.chunk !== ch);
   W.animals = W.animals.filter(a => a.chunk !== ch);
   W.sources = W.sources.filter(s => s.chunk !== ch);
@@ -845,6 +850,8 @@ function resetWorldData() {
   W.chunks.clear(); W.genQueue = [];
   if (W.drones) for (const d of W.drones) { if (d.group && d.group.parent) scene.remove(d.group); }
   W.humans = []; W.animals = []; W.sources = []; W.towers = []; W.motes = []; W.drones = [];
+  if (W.spores) for (const sp of W.spores) { if (sp.sprite && sp.sprite.parent) scene.remove(sp.sprite); }
+  W.spores = []; W.ctlHuman = null;
   W.nextId = 1; W.pcx = null; W.pcz = null; W.attachHost = null; W.camSnap = true; W.forceQueue = false;
   W.chunkBuilds = 0;
   for (const r of ringPool) { r.mesh.visible = false; r.mat.opacity = 0; }
@@ -1121,6 +1128,27 @@ function updateWorldVisuals(dt, t) {
 /* =========================================================================
  * 无人机外观
  * ========================================================================= */
+/* v2.2 自由模式：游离寄生孢子单位（可见的小病毒体） */
+function makeSporeSprite() {
+  const mat = new THREE.SpriteMaterial({ map: softTex, color: '#b9ff5c', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false });
+  const spr = new THREE.Sprite(mat);
+  spr.scale.set(2.0, 2.0, 1);
+  return spr;
+}
+/* v2.2 自由模式：在已加载区块里生成 1 个人类实体（字段与 buildChunk 保持一致），并登记到 ch.humans / W.humans */
+function makeHumanInChunk(ch, hp, i, state, kind) {
+  const x = hp.x, z = hp.z, y = terrainHeight(x, z);
+  const h = {
+    id: W.nextId++, chunk: ch, x, z, y, yaw: rand(0, 6.283),
+    state: state || 'sus', alive: true, homeX: x, homeZ: z, tx: x, tz: z, wanderTimer: rand(0.2, 2.5),
+    phase: rand(0, 6.283), timer: state === 'exp' ? rand(3, 8) : 0,
+    target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: i % 6,
+    kind: kind || '', indoor: false, houseIdx: -1, cureT: 0, flee: false, fleeT: 0, hideIdx: -1, boat: false, threatT: rand(0, 0.5),
+    threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i
+  };
+  ch.humans.push(h); W.humans.push(h);
+  return h;
+}
 function makeDroneGroup() {
   if (!droneAssets) {
     droneAssets = {

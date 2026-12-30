@@ -25,7 +25,8 @@ function cacheDOM() {
     'envTag', 'guideText', 'actionText', 'btnAct', 'btnActMain', 'btnActSub', 'btnAerosol', 'btnDetach', 'btnUp', 'btnDown', 'joyBase', 'joyKnob', 'joyZone',
     'fxHurt', 'screenStart', 'btnStart', 'btnStartLabel', 'btnContinue', 'savePreview', 'modeParasitic', 'modeFree', 'btnHelpStart',
     'evolvePanel', 'upgradeList', 'evoDna', 'evoInf', 'evoCount', 'btnCloseEvolve', 'helpModal', 'btnCloseHelp',
-    'endModal', 'endIco', 'endKicker', 'endTitle', 'endSub', 'endStats', 'btnLoadSave', 'btnContinueEndless', 'btnRestart', 'loadingMask'];
+    'endModal', 'endIco', 'endKicker', 'endTitle', 'endSub', 'endStats', 'btnLoadSave', 'btnContinueEndless', 'btnRestart', 'loadingMask',
+    'freeChip', 'btnFree', 'freeLabel', 'freePanel', 'freeBody', 'btnCloseFree'];
   dom = {};
   ids.forEach(id => { dom[id] = $(id); });
   dom.hudMode = $('hudMode');
@@ -69,6 +70,11 @@ function boot() {
     doTeleport, cycleSpeed, setSpeed(v) { S.speed = v; updateHUD(true); return S.speed; },
     endlessWave, cureRate: cureRatePerSec, regionAt, chunkInfo, playerBlockedAt, roofClampY,
     triggerDiscovery: triggerVirusDiscovery, hospitalAt, featureUnlocked, unlockFeature,
+    // v2.2 自由模式 API
+    inFree, setGameMode, toggleFreeMode, setControl, cycleControl, setView, toggleView, freeCfg: () => Object.assign({}, freeCfg()),
+    openFreePanel, closeFreePanel, toggleFreePanel, setTimeScale, toggleFreePause,
+    freeSpawn, freeDeleteNearest, clearAllSpores, spawnSpore, removeHumanEntity, setFeatureNode, demoteZombies,
+    setDiscoveryState, setCureProgress, performAction, performAerosol, humanInteract, hospitalTest, getActiveContext, camAnchorPos,
     hospitalsInChunk(cx, cz) { return (chunkInfo(cx, cz).hospitals || []).map(h => ({ x: h.x, z: h.z, w: h.w, d: h.d, h: h.h, zone: h.zone })); },
     attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
     attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
@@ -86,6 +92,12 @@ function boot() {
         fled: S.stats.fled || 0, cured: S.stats.cured || 0, visited: Object.keys(S.visited || {}).length, stats: Object.assign({}, S.stats),
         discovered: !!S.virusDiscovered, research: !!S.researchUnlocked, discoveredBy: S.discoveredBy || '',
         features: Object.assign({}, S.features), inHospital: !!hospitalAt(S.player.x, S.player.z),
+        gameMode: S.gameMode, control: S.playerControl, view: S.playerView,
+        free: Object.assign({}, freeCfg()), freePanelOpen: !!UI.freeOpen, freePaused: !!UI.freePaused,
+        timeScale: (inFree() ? (freeCfg().timeScale || 1) : 1),
+        ctl: (() => { const h = activeCtlHuman(); return h ? { x: +h.x.toFixed(1), z: +h.z.toFixed(1), state: h.state, kind: h.kind || '', id: h.id } : null; })(),
+        ctlInList: !!(W.ctlHuman && W.humans.indexOf(W.ctlHuman) >= 0),
+        anchor: (function(a){ a = camAnchorPos() || {}; return { x: +a.x || 0, y: +a.y || 0, z: +a.z || 0 }; })(), spores: W.spores.length, freePausedFlag: !!UI.freePaused, pausedFlag: !!S.paused,
         zombiesForm: W.humans.filter(h => h.alive && h.state === 'zombie').length,
         medicsHere: W.humans.filter(h => h.alive && h.state === 'sus' && h.kind === 'medic').length,
         indoorHumans: W.humans.filter(h => h.alive && h.indoor).length,
@@ -138,7 +150,10 @@ function makeSaveObject() {
     lastCountryId: S.lastCountryId || null,
     // ---- v2.1 ----
     features: Object.assign({}, S.features), virusDiscovered: !!S.virusDiscovered, researchUnlocked: !!S.researchUnlocked,
-    discoveredAt: (typeof S.discoveredAt === 'number') ? S.discoveredAt : null, discoveredBy: S.discoveredBy || ''
+    discoveredAt: (typeof S.discoveredAt === 'number') ? S.discoveredAt : null, discoveredBy: S.discoveredBy || '',
+    // ---- v2.2 自由模式（世界状态由现有字段承载；这里只记录模式/视角/规则开关）----
+    gameMode: S.gameMode === 'free' ? 'free' : 'standard', playerView: S.playerView === 'human' ? 'human' : 'parasite',
+    playerControl: inFree() ? S.playerControl : 'parasite', freeCfg: Object.assign({}, freeCfg())
   };
 }
 function saveGame() {
@@ -223,7 +238,7 @@ function enterAttract() {
   S.infectedTotal = 0; S.zombiesTotal = 0; S.energy = 10; S.activity = 100; S.exposure = 0; S.exposureDelay = 0;
   S.sporeState = 'seeking'; S.rubEvent = null; S.hasEscaped = false; S.droneCooldown = 0;
   S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
-  resetFeatureState();
+  resetFeatureState(); resetFreeState();
   S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
   S.endless = false; S.indoors = null; S.wave = 1;
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z };
@@ -250,12 +265,20 @@ function releaseInputs() {
   const cv = $('game'); if (cv) cv.classList.remove('dragging');
 }
 function hideAllOverlays() {
-  UI.evolveOpen = false; UI.helpOpen = false; UI.endOpen = false;
+  UI.evolveOpen = false; UI.helpOpen = false; UI.endOpen = false; UI.freeOpen = false; UI.freePaused = false;
+  if (dom.freePanel) dom.freePanel.classList.add('hidden');
   if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
   if (dom.helpModal) dom.helpModal.classList.add('hidden');
   if (dom.endModal) dom.endModal.classList.add('hidden');
   hideBanner();
   if (dom.toasts) dom.toasts.innerHTML = '';
+}
+// v2.2：每局开始重置自由模式（清空控制绑定 / 世界重置时由 resetWorldData 清理孢子实体）
+function resetFreeState() {
+  S.gameMode = 'standard'; S.playerControl = 'parasite'; S.playerView = 'parasite';
+  S.freeCfg = FREE_CFG0();
+  W.ctlHuman = null; UI.freePaused = false; UI.freeOpen = false;
+  if (dom.freePanel) dom.freePanel.classList.add('hidden');
 }
 // v2.1：每局开始清空特征/发现状态（所有特征默认未解锁、解药研究默认关闭）
 function resetFeatureState() {
@@ -276,7 +299,7 @@ function resetStateForRun(mode, seed) {
   S.cure = 0; S.cureStage = 0; S.medicsPool = MEDIC_POOL0; S.teleportCooldown = 0; S.speed = 1;
   S.countryInf = {}; S.visited = {}; S.curCountry = null; S.curCountryId = null; S.curOcean = false; S.lastCountryId = null;
   S.endless = false; S.indoors = null; S.wave = 1; S.lastCureToast = -99;
-  resetFeatureState();
+  resetFeatureState(); resetFreeState();
   S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z }; S.seedId++;
   W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
   W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false; W.lastZombieToastAt = -99; W.lastBirdToastAt = -99; W.lastMoteToast = -99;
@@ -351,6 +374,11 @@ function loadGame() {
   S.researchUnlocked = !!sv.researchUnlocked && S.virusDiscovered;
   S.discoveredAt = (typeof sv.discoveredAt === 'number') ? sv.discoveredAt : null;
   S.discoveredBy = sv.discoveredBy || '';
+  // v2.2：自由模式配置恢复（控制绑定的人类实体读档后重新就近绑定，不复制实体）
+  S.gameMode = sv.gameMode === 'free' ? 'free' : 'standard';
+  S.playerControl = 'parasite'; S.playerView = 'parasite';
+  S.freeCfg = Object.assign(FREE_CFG0(), (sv.freeCfg && typeof sv.freeCfg === 'object') ? sv.freeCfg : {});
+  UI.freePaused = false; UI.freeOpen = false;
   S.mode = sv.mode; S.seed = sv.seed | 0; S.time = Math.max(0, +sv.time || 0);
   S.dayTime = ((+sv.dayTime || 0.36) % 1 + 1) % 1;
   S.activity = clamp(+sv.activity || 50, 1, maxActivity());
@@ -423,6 +451,12 @@ function loadGame() {
   S.screen = 'playing'; S.paused = false;
   showGameUI();
   refreshPlayerVisualState();
+  // v2.2：自由模式视角/控制恢复（绑定最近人类，不新建实体）
+  if (S.gameMode === 'free') {
+    if (sv.playerControl === 'human') setControl('human');
+    if (sv.playerView === 'human') { S.playerView = 'human'; W.camSnap = true; }
+    renderFreePanel();
+  }
   updateSaveLine();
   uiAccum = 1; saveAccum = 0; trailAccum = 0; lastTime = performance.now();
   refreshStartUI();
@@ -525,8 +559,14 @@ function bindEvents() {
     if (!el) return;
     el.addEventListener('click', (e) => { fn(e); if (el.blur) el.blur(); });
   };
-  clickBlur(dom.btnAct, () => triggerAction());
-  clickBlur(dom.btnAerosol, () => tryAerosol());
+  clickBlur(dom.btnAct, () => performAction());
+  clickBlur(dom.btnAerosol, () => performAerosol());
+  clickBlur(dom.btnFree, () => { if (!inFree()) { setGameMode('free'); openFreePanel(); } else toggleFreePanel(); });
+  clickBlur(dom.btnCloseFree, () => closeFreePanel());
+  if (dom.freeBody) {
+    dom.freeBody.addEventListener('click', onFreePanelClick);
+    dom.freeBody.addEventListener('input', onFreeBodyInput);
+  }
   clickBlur(dom.btnDetach, () => detachHost());
   clickBlur(dom.btnEvolve, () => toggleEvolve());
   clickBlur(dom.btnHelp, () => openHelp());
@@ -597,20 +637,34 @@ function onKeyDown(e) {
   if (c === 'Space' || c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' || c === 'ArrowRight' || c === 'Tab') e.preventDefault();
   if (e.repeat) { keys[c] = true; return; }
   keys[c] = true;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;   // 面板输入框不触发热键
   if (c === 'Escape') {
+    if (UI.freeOpen) { closeFreePanel(); return; }
     if (UI.helpOpen) { closeHelp(); return; }
     if (UI.evolveOpen) { closeEvolve(); return; }
     return;
   }
+  // v2.2 自由模式热键：P 面板 / Y 模式切换 / G 控制对象 / V 视角
+  if (c === 'KeyP') { if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleFreePanel(); return; }
+  if (c === 'KeyY') { if (S.screen === 'playing' && !UI.endOpen) toggleFreeMode(); return; }
+  if (c === 'KeyG') { if (S.screen === 'playing' && !S.paused && !UI.endOpen) cycleControl(); return; }
+  if (c === 'KeyV') { if (S.screen === 'playing' && !UI.endOpen) toggleView(); return; }
   if (c === 'Tab' || c === 'KeyB') {
-    if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleEvolve();
+    if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) {
+      if (inFree() && S.playerControl !== 'parasite') {
+        if (S.time - (W.lastFreeToast || -99) > 1.5) { W.lastFreeToast = S.time; toast('🧬 当前没有控制病毒本体：进化面板不可用（G 切回病毒）', 'warn'); }
+        return;
+      }
+      toggleEvolve();
+    }
     return;
   }
   if (S.screen !== 'playing' || S.paused || UI.endOpen) return;
-  if (c === 'KeyE') triggerAction();
-  else if (c === 'KeyR') tryAerosol();
-  else if (c === 'KeyF') detachHost();
-  else if (c === 'KeyT') doTeleport();
+  // v2.2 输入隔离：E/R/F/T 只作用于当前受控实体
+  if (c === 'KeyE') performAction();
+  else if (c === 'KeyR') performAerosol();
+  else if (c === 'KeyF') { if (!inFree() || S.playerControl === 'parasite') detachHost(); }
+  else if (c === 'KeyT') { if (inFree() && S.playerControl !== 'parasite') { if (S.time - (W.lastFreeToast || -99) > 1.5) { W.lastFreeToast = S.time; toast('⚡ 只有控制病毒本体时才能瞬移（G 切回病毒）', 'warn'); } } else doTeleport(); }
   else if (c === 'KeyX') cycleSpeed();
 }
 
@@ -622,6 +676,662 @@ function refreshPlayerVisualState() {
   else if (S.mode === 'free') setPlayerVisualColors('#ff8f3d', '#b9ff5c');
   else setPlayerVisualColors('#9dff3a', '#ff4d8d');
 }
+/* =========================================================================
+ * v2.2 自由模式（沙盒 / 双视角控制）
+ * gameMode: 'standard' | 'free'（菜单/按钮切换，不重置世界状态）
+ * playerControl: 'human' | 'parasite' | 'none'   —— 手动输入只作用于受控实体，另一方交 AI
+ * playerView: 'human' | 'parasite'               —— 相机目标同步切换
+ * ========================================================================= */
+function inFree() { return S.gameMode === 'free'; }
+function freeCfg() { if (!S.freeCfg) S.freeCfg = FREE_CFG0(); return S.freeCfg; }
+function activeCtlHuman() {
+  const h = W.ctlHuman;
+  if (!h || !h.alive) return null;
+  if (!h.chunk || !W.chunks.has(h.chunk.key)) return null;
+  return h;
+}
+function nearestHumanTo(x, z, range, filter) {
+  let best = null, bd = range * range;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (!h.alive || h.indoor) continue;
+    if (filter && !filter(h)) continue;
+    const dx = h.x - x, dz = h.z - z, d2 = dx * dx + dz * dz;
+    if (d2 < bd) { bd = d2; best = h; }
+  }
+  return best;
+}
+function nearestToList(h0, range, filter) {
+  let best = null, bd = range * range;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (!h.alive || h.indoor || h === h0) continue;
+    if (filter && !filter(h)) continue;
+    const dx = h.x - h0.x, dz = h.z - h0.z, d2 = dx * dx + dz * dz;
+    if (d2 < bd) { bd = d2; best = h; }
+  }
+  return best;
+}
+function camAnchorPos() {
+  if (inFree() && S.playerView === 'human') {
+    const h = activeCtlHuman() || nearestHumanTo(S.player.x, S.player.z, 1e9, null);
+    if (h) return { x: h.x, y: h.y + 1.25, z: h.z, h: h };
+  }
+  return { x: S.player.x, y: S.player.y + 1.25, z: S.player.z, h: null };
+}
+function releaseCtlHuman() {
+  const h = W.ctlHuman;
+  if (h) {
+    // 交还 AI：只复位状态机字段，不复制也不删除实体
+    h.ctl = false;
+    h.tx = h.x; h.tz = h.z; h.target = null; h.retarget = 0.15; h.wanderTimer = rand(0.1, 0.5);
+    h.flee = false; h.fleeT = 0; h.threatT = rand(0, 0.4); h.medT = 0.2; h.medTarget = null;
+  }
+  W.ctlHuman = null;
+}
+function setGameMode(mode) {
+  mode = mode === 'free' ? 'free' : 'standard';
+  if (S.gameMode === mode) { renderFreePanel(); updateHUD(true); return S.gameMode; }
+  S.gameMode = mode;
+  // 切换模式不重置世界：只改控制/规则状态
+  if (mode === 'standard') {
+    releaseCtlHuman();
+    S.playerControl = 'parasite'; S.playerView = 'parasite';
+    S.freeCfg = FREE_CFG0(); UI.freePaused = false;
+    toast('🛠 已退出自由模式：回到标准规则（世界状态保持不变）', '');
+  } else {
+    S.playerControl = 'parasite'; S.playerView = 'parasite';
+    toast('🛠 自由模式已开启：P 面板 · G 切控制对象 · V 切视角（世界不重置，规则默认照常生效）', 'gold');
+  }
+  UI.freeOpen = false; if (dom.freePanel) dom.freePanel.classList.add('hidden');
+  UI.lastActionKey = ''; UI.lastGuide = '';
+  W.camSnap = true;
+  refreshPlayerVisualState();
+  renderFreePanel(); updateHUD(true);
+  return S.gameMode;
+}
+function toggleFreeMode() { return setGameMode(inFree() ? 'standard' : 'free'); }
+function setControl(ctl) {
+  if (ctl !== 'human' && ctl !== 'parasite' && ctl !== 'none') ctl = 'parasite';
+  if (!inFree()) {
+    if (ctl !== 'parasite') { toast('🛠 只有自由模式才能切换控制对象（按 Y 或点右上「🛠」开启自由模式）', 'warn'); return S.playerControl; }
+    return S.playerControl;
+  }
+  if (ctl === S.playerControl && (ctl !== 'human' || activeCtlHuman())) { renderFreePanel(); return S.playerControl; }
+  releaseCtlHuman();
+  S.playerControl = ctl;
+  if (ctl === 'human') {
+    // 绑定一个已存在的人类实体（不复制）：优先离病毒最近、其次全场最近的未感染人类
+    let h = nearestHumanTo(S.player.x, S.player.z, 60, o => o.state === 'sus')
+      || nearestHumanTo(S.player.x, S.player.z, 1e9, o => o.state === 'sus')
+      || nearestHumanTo(S.player.x, S.player.z, 1e9, null);
+    if (!h) { S.playerControl = 'none'; toast('👤 没有可用的人类实体：先用面板「生成人类」', 'warn'); }
+    else {
+      W.ctlHuman = h; h.ctl = true; h.target = null; h.flee = false; h.fleeT = 0; h.tx = h.x; h.tz = h.z;
+      S.playerView = 'human'; W.camSnap = true;
+      toast('🎮 已接管人类（' + (h.kind === 'medic' ? '医护人员' : h.state === 'exp' ? '感染者' : '居民') + '）：WASD/摇杆移动 · E 检测/交互 · G 换控制 · V 换视角', 'gold');
+    }
+  } else if (ctl === 'parasite') {
+    if (S.playerView === 'human') { S.playerView = 'parasite'; W.camSnap = true; }
+    toast('🦠 已切回控制病毒本体（人类交还 AI）', 'gold');
+  } else {
+    toast('🤖 无控制：病毒与人类都由 AI 接管（自动AI ' + (freeCfg().autoAI ? '开' : '关') + '）', 'gold');
+  }
+  UI.lastActionKey = ''; UI.lastGuide = '';
+  renderFreePanel(); updateHUD(true);
+  return S.playerControl;
+}
+function cycleControl() {
+  if (!inFree()) { toast('🛠 先进入自由模式（Y / 右上「🛠」）才能切换控制对象', 'warn'); return S.playerControl; }
+  const order = ['parasite', 'human', 'none'];
+  return setControl(order[(order.indexOf(S.playerControl) + 1) % order.length]);
+}
+function setView(v) {
+  v = v === 'human' ? 'human' : 'parasite';
+  if (v === 'human' && !inFree()) { toast('👁 自由模式下才能切到人类视角（按 Y 开启）', 'warn'); return S.playerView; }
+  S.playerView = v; W.camSnap = true; UI.lastActionKey = ''; UI.lastGuide = '';
+  renderFreePanel(); updateHUD(true);
+  return S.playerView;
+}
+function toggleView() { return setView(S.playerView === 'human' ? 'parasite' : 'human'); }
+
+/* ---- 受控人类：手动移动（AI 分支被跳过，状态机照常推进）---- */
+function applyHumanCtl(h, dt) {
+  let f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) + input.joyY;
+  let r = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + input.joyX;
+  const mag = Math.hypot(f, r);
+  if (mag > 1) { f /= mag; r /= mag; }
+  const yaw = S.camYaw;
+  const fwdX = -Math.sin(yaw), fwdZ = -Math.cos(yaw), rgtX = Math.cos(yaw), rgtZ = -Math.sin(yaw);
+  const sprint = (keys.ShiftLeft || keys.ShiftRight || input.joySprint) && mag > 0.15;
+  if (mag > 0.08) {
+    const speed = sprint ? 6.6 : 4.0;
+    const mx = fwdX * f + rgtX * r, mz = fwdZ * f + rgtZ * r, ml = Math.hypot(mx, mz) || 1;
+    const nx = h.x + mx / ml * speed * dt, nz = h.z + mz / ml * speed * dt;
+    tryMoveEntity(h, nx, h.z, 0.3);
+    tryMoveEntity(h, h.x, nz, 0.3);
+    h.yaw = angleLerp(h.yaw, Math.atan2(mx, mz), 1 - Math.exp(-dt * 10));
+    h.phase += speed * dt * 2.6;
+  }
+  h.y = terrainHeight(h.x, h.z);
+  h.tx = h.x; h.tz = h.z;   // 防止 AI 游荡目标把人拉走
+}
+
+/* ---- 未受控的病毒：AI 接管（自动飞向最近未感染者、接触感染、人群多时放气溶胶）---- */
+function moveVirusToward(tx, ty, tz, speed, dt) {
+  const P = S.player;
+  const dx = tx - P.x, dz = tz - P.z, d = Math.hypot(dx, dz) || 1;
+  const step = Math.min(speed * dt, Math.max(0, d - 0.05));
+  const nx = P.x + dx / d * step, nz = P.z + dz / d * step;
+  if (!playerBlockedAt(nx, P.z, P.y)) P.x = nx;
+  if (!playerBlockedAt(P.x, nz, P.y)) P.z = nz;
+  const wantY = Math.max(ty, terrainHeight(P.x, P.z) + 1.4, WATER_LEVEL + 0.3);
+  P.y = roofClampY(P.x, P.z, P.y, lerp(P.y, wantY, 1 - Math.exp(-dt * 3.5)));
+  W.vel.x = dx / d * speed; W.vel.z = dz / d * speed; W.moving = step > 0.001; W.sprintActive = false;
+  if (!Number.isFinite(P.x) || !Number.isFinite(P.y) || !Number.isFinite(P.z)) { P.x = SPAWN_X; P.z = SPAWN_Z; P.y = Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5); }
+  return d;
+}
+function updateVirusAI(dt) {
+  const P = S.player;
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') { updateAttachment(dt); return; }
+  if (!freeCfg().autoAI) {
+    // 自动 AI 关闭：未受控的病毒原地悬浮（不吃输入）
+    const gh = Math.max(terrainHeight(P.x, P.z) + 1.4, WATER_LEVEL + 0.3);
+    if (P.y < gh) P.y = Math.min(gh, P.y + (gh - P.y) * Math.min(1, dt * 8) + 0.02);
+    W.vel.x = W.vel.y = W.vel.z = 0; W.moving = false; W.sprintActive = false;
+    return;
+  }
+  const tgt = nearestHumanTo(P.x, P.z, 110, o => o.state === 'sus');
+  if (tgt) {
+    const d = moveVirusToward(tgt.x, tgt.y + 1.2, tgt.z, 9.5, dt);
+    if (S.actionCooldown <= 0) {
+      const ctx = getContext();
+      if (ctx.enabled && (ctx.type === 'touch' || ctx.type === 'attach' || ctx.type === 'invade')) triggerAction();
+    }
+  } else {
+    W.aiAng = (W.aiAng || 0) + dt * 0.35;
+    moveVirusToward(P.x + Math.cos(W.aiAng) * 8, terrainHeight(P.x, P.z) + 4, P.z + Math.sin(W.aiAng) * 8, 5.5, dt);
+  }
+  if (up('air') > 0 && S.airCooldown <= 0 && S.energy >= airCost()) {
+    let cnt = 0; const R = airRadius(), R2 = R * R;
+    for (let i = 0; i < W.humans.length && cnt < 2; i++) {
+      const h = W.humans[i];
+      if (h.alive && h.state === 'sus' && !h.indoor) { const dx = h.x - P.x, dz = h.z - P.z; if (dx * dx + dz * dz <= R2) cnt++; }
+    }
+    if (cnt >= 2) tryAerosol();
+  }
+}
+
+/* ---- 游离寄生孢子单位（沙盒生成，可自动寻找并感染人类）---- */
+function spawnSpore(x, z) {
+  if (W.spores.length >= 16) { toast('🦠 寄生孢子已达上限 16（先删除一些）', 'warn'); return null; }
+  const a = camAnchorPos();
+  const px = (x === undefined) ? a.x + rand(-6, 6) : x, pz = (z === undefined) ? a.z + rand(-6, 6) : z;
+  const py = Math.max(terrainHeight(px, pz) + 2.2, 1.2);
+  const spr = makeSporeSprite(); spr.position.set(px, py, pz);
+  if (scene) scene.add(spr);
+  const sp = { x: px, y: py, z: pz, life: 26, sprite: spr, t: rand(0, 6) };
+  W.spores.push(sp);
+  return sp;
+}
+function removeSpore(i) {
+  const sp = W.spores[i]; if (!sp) return;
+  if (sp.sprite && sp.sprite.parent) scene.remove(sp.sprite);
+  W.spores.splice(i, 1);
+}
+function clearAllSpores() { while (W.spores.length) removeSpore(W.spores.length - 1); }
+function updateSpores(dt) {
+  for (let i = W.spores.length - 1; i >= 0; i--) {
+    const sp = W.spores[i];
+    sp.life -= dt; sp.t += dt;
+    if (sp.life <= 0) { removeSpore(i); continue; }
+    let tgt = null, bd = 48 * 48;
+    for (let j = 0; j < W.humans.length; j++) {
+      const h = W.humans[j];
+      if (!h.alive || h.indoor || h.state !== 'sus') continue;
+      const dx = h.x - sp.x, dz = h.z - sp.z, d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; tgt = h; }
+    }
+    if (tgt) {
+      const dx = tgt.x - sp.x, dz = tgt.z - sp.z, dy = (tgt.y + 1.1) - sp.y;
+      const d = Math.hypot(dx, dz, dy) || 1;
+      if (d < 1.5) {
+        if (exposeHuman(tgt, 'spore')) { burstSparks(tgt.x, tgt.y + 1.2, tgt.z, '#b9ff5c', 8, 2.2, 0.5, 0); removeSpore(i); continue; }
+      } else {
+        const step = Math.min(d, 6.5 * dt);
+        sp.x += dx / d * step; sp.y += dy / d * step; sp.z += dz / d * step;
+      }
+    } else {
+      sp.y = lerp(sp.y, Math.max(terrainHeight(sp.x, sp.z) + 2.2, 1.2), 1 - Math.exp(-dt * 2));
+    }
+    sp.sprite.position.set(sp.x, sp.y + Math.sin(sp.t * 3) * 0.15, sp.z);
+    sp.sprite.material.opacity = 0.65 + Math.sin(sp.t * 5) * 0.25;
+  }
+}
+
+/* ---- 沙盒实体：生成 / 删除 ---- */
+function freeSpawn(kind) {
+  const a = camAnchorPos();
+  if (kind === 'spore') {
+    const sp = spawnSpore(a.x + rand(-5, 5), a.z + rand(-5, 5));
+    if (sp) toast('🦠 已生成 1 个寄生孢子：它会自动飞向附近人类并尝试感染', 'gold');
+    renderFreePanel(); return sp;
+  }
+  const ch = W.chunks.get(keyFor(a.x, a.z));
+  if (!ch) { toast('⚠ 附近没有已加载区块，无法生成', 'warn'); return null; }
+  const state = kind === 'zombie' ? 'zombie' : kind === 'exp' ? 'exp' : 'sus';
+  if (state === 'zombie' && !featureUnlocked('zombieForm')) {
+    // 规则 5：自由模式默认遵守特征锁定，只有显式打开开关才允许覆盖
+    toast('🔒 特征「丧尸化」未解锁：先解锁「尸群本能」，或打开面板里的「无视特征锁定」开关', 'warn');
+    return null;
+  }
+  let px = null, pz = null;
+  for (let k = 0; k < 48; k++) {
+    const ang = rand(0, 6.283), rad = 2.5 + rand(0, 8);
+    const tx = a.x + Math.cos(ang) * rad, tz = a.z + Math.sin(ang) * rad;
+    if (keyFor(tx, tz) !== ch.key) continue;
+    if (terrainHeight(tx, tz) < 0.2) continue;
+    if (pointBlocked(tx, tz, 0.6)) continue;
+    px = tx; pz = tz; break;
+  }
+  if (px === null) { px = clamp(a.x, ch.ox - 26, ch.ox + 26); pz = clamp(a.z, ch.oz - 26, ch.oz + 26); if (terrainHeight(px, pz) < 0.2) { px = ch.ox; pz = ch.oz; } }
+  const mem = ensureChunkMem(ch.cx, ch.cz);
+  const idx = ch.info.humans.length;
+  const hp = { x: +px.toFixed(2), z: +pz.toFixed(2) };
+  if (kind === 'medic') hp.kind = 'medic';
+  ch.info.humans.push(hp);
+  mem.humansTotal = ch.info.humans.filter(o => o && !o.removed).length;
+  if (state === 'zombie') mem.zombies = Math.min(mem.humansTotal, (mem.zombies | 0) + 1);
+  else if (state === 'exp') mem.exposed = Math.min(mem.humansTotal - (mem.zombies | 0), (mem.exposed | 0) + 1);
+  const h = makeHumanInChunk(ch, hp, idx, state, hp.kind || '');
+  if (state === 'exp') { if (featureUnlocked('zombieForm')) h.timer = rand(4, 7); else { h.timer = 0; h.carrier = true; } }
+  toast(kind === 'zombie' ? '🧟 已生成 1 名丧尸' : kind === 'exp' ? '🦠 已生成 1 名感染者（暴露者）' : kind === 'medic' ? '🩺 已生成 1 名医护人员' : '👤 已生成 1 名人类', 'gold');
+  renderFreePanel();
+  return h;
+}
+function removeHumanEntity(h) {
+  if (!h || !h.alive) return false;
+  h.alive = false; h.gone = true;
+  const ch = h.chunk, mem = ch && ch.mem;
+  if (mem) {
+    const wasZ = h.state === 'zombie', wasE = h.state === 'exp', wasMed = h.kind === 'medic';
+    if (wasZ) mem.zombies = Math.max(0, (mem.zombies | 0) - 1);
+    if (wasE) mem.exposed = Math.max(0, (mem.exposed | 0) - 1);
+    if (wasMed) mem.medicsDown = (mem.medicsDown | 0) + 1;   // 重建区块后该医护不再出现
+    mem.humansTotal = Math.max(0, (mem.humansTotal | 0) - 1);
+  }
+  if (ch && ch.info && ch.info.humans && typeof h.infoIdx === 'number' && ch.info.humans[h.infoIdx]) ch.info.humans[h.infoIdx].removed = true;
+  if (ch && ch.humans) { const i = ch.humans.indexOf(h); if (i >= 0) ch.humans.splice(i, 1); }
+  const j = W.humans.indexOf(h); if (j >= 0) W.humans.splice(j, 1);
+  if (W.ctlHuman === h) W.ctlHuman = null;
+  if (W.attachHost === h) W.attachHost = null;
+  return true;
+}
+function freeDeleteNearest() {
+  const a = camAnchorPos();
+  let sIdx = -1, sd = 1e9;
+  for (let i = 0; i < W.spores.length; i++) { const sp = W.spores[i]; const d = Math.hypot(sp.x - a.x, sp.z - a.z); if (d < sd) { sd = d; sIdx = i; } }
+  let bh = null, hd = 1e9;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (!h.alive || h === W.ctlHuman || h === W.attachHost) continue;
+    const d = Math.hypot(h.x - a.x, h.z - a.z);
+    if (d < hd) { hd = d; bh = h; }
+  }
+  if (bh && hd <= sd) {
+    const label = bh.state === 'zombie' ? '丧尸' : bh.state === 'exp' ? '感染者' : bh.kind === 'medic' ? '医护人员' : '人类';
+    removeHumanEntity(bh);
+    toast('🗑 已删除最近的单位：' + label + '（同步区块数据，重载后不会复活）', 'gold');
+    renderFreePanel(); return 'human';
+  }
+  if (sIdx >= 0) { removeSpore(sIdx); toast('🗑 已删除最近的 1 个寄生孢子', 'gold'); renderFreePanel(); return 'spore'; }
+  toast('附近没有可删除的单位', ''); return null;
+}
+
+/* ---- 沙盒：手动解锁/锁定特征节点 ---- */
+function demoteZombies() {
+  let n = 0;
+  for (const h of W.humans) {
+    if (!h.alive || h.state !== 'zombie') continue;
+    h.state = 'exp'; h.timer = 0; h.carrier = true; h.target = null; h.cooldown = 0; h.tx = h.x; h.tz = h.z;
+    n++;
+  }
+  for (const ch of W.chunks.values()) {
+    const m = ch.mem; if (!m) continue;
+    m.exposed = Math.min(m.humansTotal, (m.exposed | 0) + (m.zombies | 0)); m.zombies = 0;
+  }
+  return n;
+}
+function setFeatureNode(id, on) {
+  if (!FEATURE_INFO[id]) return false;
+  on = !!on;
+  if (UPGRADE_MAP[id]) {
+    S.evolutions[id] = on ? Math.max(1, S.evolutions[id] | 0) : 0;
+    S.features[id] = on;
+    if (id === 'horde') {
+      S.features.zombieForm = on;
+      if (!on) { const n = demoteZombies(); if (n) toast('🧟→🦠 丧尸化随「尸群本能」一起锁定：' + n + ' 只丧尸退回暴露者携带状态', 'warn'); }
+    }
+    if (id === 'membrane') S.activity = Math.min(S.activity, maxActivity());
+  } else if (id === 'zombieForm') {
+    S.features.zombieForm = on;
+    if (!on) { const n = demoteZombies(); if (n) toast('🧟→🦠 丧尸化已锁定：' + n + ' 只丧尸退回暴露者携带状态', 'warn'); }
+  } else {
+    S.features[id] = on;
+  }
+  toast('🔧 特征「' + FEATURE_INFO[id].name + '」已' + (on ? '解锁并挂载' : '锁定（效果立即卸载）'), 'gold');
+  UI.lastActionKey = ''; UI.lastGuide = '';
+  renderFreePanel(); updateHUD(true); saveGame();
+  return true;
+}
+
+/* ---- 沙盒：发现/研究/进度 状态控制（规则仍以 virusDiscovered → researchUnlocked 为前提）---- */
+function setDiscoveryState(disc, research) {
+  if (disc) {
+    if (!S.virusDiscovered) triggerVirusDiscovery('free-panel');
+    S.researchUnlocked = (research !== false);
+    if (research !== false) S.features.aerosolShield = true;
+  } else {
+    S.virusDiscovered = false; S.researchUnlocked = false; S.discoveredAt = null; S.discoveredBy = '';
+    S.cure = 0; S.cureStage = 0; S.features.aerosolShield = false;
+    toast('🕵 已重置发现状态：virusDiscovered=false · researchUnlocked=false · cureProgress=0', 'warn');
+    UI.lastActionKey = ''; UI.lastGuide = '';
+  }
+  renderFreePanel(); updateHUD(true); saveGame();
+  return { discovered: !!S.virusDiscovered, research: !!S.researchUnlocked, cure: S.cure };
+}
+function setCureProgress(v) {
+  S.cure = clamp(+v || 0, 0, 100);
+  S.cureStage = S.cure >= 75 ? 3 : S.cure >= 50 ? 2 : S.cure >= 25 ? 1 : 0;
+  updateHUD(true);
+  return S.cure;
+}
+
+/* ---- 沙盒：时间控制 ---- */
+function setTimeScale(ts) {
+  freeCfg().timeScale = clamp(+ts || 1, 0.1, 4);
+  renderFreePanel();
+  return freeCfg().timeScale;
+}
+function toggleFreePause() {
+  if (!inFree()) return false;
+  UI.freePaused = !UI.freePaused;
+  S.paused = UI.freePaused || UI.helpOpen || UI.evolveOpen;
+  lastTime = performance.now();
+  renderFreePanel(); updateHUD(true);
+  return UI.freePaused;
+}
+
+/* ---- 输入隔离：当前受控实体的上下文 / 互动 ---- */
+function humanContext() {
+  const ctx = { type: 'none', label: '互动', prompt: '靠近目标互动', btn: '互动', subBtn: '靠近目标', enabled: false, urgent: false, target: null };
+  const h = activeCtlHuman();
+  if (!h) { ctx.prompt = '没有可操控的人类（G 切回病毒 / 面板生成人类）'; ctx.btn = '互动'; ctx.subBtn = '无实体'; return ctx; }
+  if (h.state === 'zombie') {
+    const t = nearestToList(h, 2.2, o => o.state === 'sus');
+    if (t) { ctx.type = 'bite'; ctx.target = t; ctx.enabled = true; ctx.label = '撕咬'; ctx.prompt = '按 E 撕咬旁边的人类（接触感染）'; ctx.btn = '撕咬'; ctx.subBtn = '感染'; }
+    else { ctx.prompt = '操控丧尸：靠近蓝色人类按 E 撕咬'; ctx.btn = '撕咬'; ctx.subBtn = '靠近人类'; }
+    return ctx;
+  }
+  if (hospitalAt(h.x, h.z)) {
+    ctx.type = 'hospital'; ctx.enabled = true; ctx.label = '进医院检测';
+    ctx.prompt = '按 E 进医院做检测（区域内有感染者/丧尸 → 触发病毒发现）'; ctx.btn = '检测'; ctx.subBtn = '进医院';
+    return ctx;
+  }
+  const ab = nearestToList(h, 3.2, o => o.state === 'exp' || o.state === 'zombie');
+  if (ab) {
+    ctx.type = 'sample'; ctx.target = ab; ctx.enabled = true; ctx.label = '采样检测';
+    ctx.prompt = '按 E 对异常者采样检测（会触发病毒发现）'; ctx.btn = '采样'; ctx.subBtn = '检测异常';
+    return ctx;
+  }
+  ctx.prompt = '操控人类：WASD/摇杆移动 · 去医院区域或靠近感染者按 E 检测'; ctx.btn = '检测'; ctx.subBtn = '找医院/异常者';
+  return ctx;
+}
+function getActiveContext() {
+  if (inFree()) {
+    if (S.playerControl === 'human') return humanContext();
+    if (S.playerControl === 'none') return { type: 'none', label: 'AI 托管', prompt: '当前「无控制」：病毒与人类均由 AI 接管（按 G 切回控制）', btn: '托管', subBtn: 'AI 接管中', enabled: false, urgent: false, target: null };
+  }
+  return getContext();
+}
+function hospitalTest(h) {
+  const hp = hospitalAt(h.x, h.z);
+  if (!hp) return false;
+  const zr = hp.zone || 5;
+  const x0 = hp.x - hp.w / 2 - zr, x1 = hp.x + hp.w / 2 + zr, z0 = hp.z - hp.d / 2 - zr, z1 = hp.z + hp.d / 2 + zr;
+  let found = null;
+  for (const ch of W.chunks.values()) {
+    const hl = ch.humans;
+    for (let i = 0; i < hl.length; i++) {
+      const o = hl[i];
+      if (!o || !o.alive || o === h || o.indoor) continue;
+      if (o.state !== 'exp' && o.state !== 'zombie') continue;
+      if (o.x > x0 && o.x < x1 && o.z > z0 && o.z < z1) { found = o; break; }
+    }
+    if (found) break;
+  }
+  const P = S.player;
+  const virusIn = (P.x > x0 && P.x < x1 && P.z > z0 && P.z < z1 && P.y < hp.y + hp.h + 1.5 && P.y > hp.y - 2);
+  if (found || virusIn) {
+    spawnRing(hp.x, hp.y + 0.8, hp.z, '#ff5c5c', 12, 1.0);
+    if (!S.virusDiscovered) {
+      triggerVirusDiscovery('human-test', found ? found.x : hp.x, found ? found.z : hp.z);
+      toast('🏥 检测结果：医院区域内发现丧尸病毒！', 'warn');
+    } else toast('🏥 检测结果：区域内确有感染者（人类已进入防疫状态）', '');
+    return true;
+  }
+  spawnRing(h.x, h.y + 0.7, h.z, '#7fe8ff', 4.2, 0.6);
+  toast('🏥 检测结果：阴性 —— 医院区域里暂时没有感染者/异常，病毒未被发现', '');
+  return false;
+}
+function humanInteract() {
+  const h = activeCtlHuman();
+  if (!h) { toast('没有可操控的人类（按 G 切回病毒 / 面板生成人类）', 'warn'); return false; }
+  if (S.actionCooldown > 0) return false;
+  if (h.state === 'zombie') {
+    const t = nearestToList(h, 2.2, o => o.state === 'sus');
+    if (t) {
+      if (exposeHuman(t, 'secondary', { latency: 6.5 * latencyMult() })) {
+        h.cooldown = 1.2; S.actionCooldown = 0.35;
+        spawnRing(t.x, Math.max(terrainHeight(t.x, t.z) + 0.6, 0.6), t.z, '#8dff3a', 3.0, 0.5);
+        return true;
+      }
+    }
+    toast('附近没有可撕咬的未感染者', ''); return false;
+  }
+  if (hospitalAt(h.x, h.z)) { S.actionCooldown = 0.5; return hospitalTest(h); }
+  const ab = nearestToList(h, 3.2, o => o.state === 'exp' || o.state === 'zombie');
+  if (ab) {
+    S.actionCooldown = 0.6;
+    spawnRing(ab.x, ab.y + 0.8, ab.z, '#ffd24a', 3.6, 0.6);
+    if (!S.virusDiscovered) {
+      triggerVirusDiscovery('human-sample', ab.x, ab.z);
+      toast('🧪 采样结果：发现未知丧尸病毒！（virusDiscovered=true）', 'warn');
+    } else toast('🧪 采样结果：确认丧尸病毒存在（人类早已发现）', '');
+    return true;
+  }
+  toast('附近没有可交互目标：去医院区域（白墙红十字）或靠近感染者按 E', '');
+  return false;
+}
+function performAction() {
+  if (S.screen !== 'playing' || S.paused) return;
+  if (inFree() && S.playerControl === 'human') { humanInteract(); return; }
+  if (inFree() && S.playerControl === 'none') return;
+  triggerAction();
+}
+function performAerosol() {
+  if (inFree() && S.playerControl !== 'parasite') {
+    if (S.time - (W.lastFreeToast || -99) > 1.5) { W.lastFreeToast = S.time; toast('☁ 当前没有控制病毒本体：气溶胶只有控制病毒时才能放（G 切回病毒）', 'warn'); }
+    return false;
+  }
+  return tryAerosol();
+}
+
+/* ---- 自由模式面板 ---- */
+function openFreePanel() {
+  if (S.screen !== 'playing' || UI.endOpen) return;
+  if (!inFree()) setGameMode('free');
+  UI.freeOpen = true;
+  if (dom.freePanel) dom.freePanel.classList.remove('hidden');
+  renderFreePanel();
+}
+function closeFreePanel() {
+  if (!UI.freeOpen) return;
+  UI.freeOpen = false;
+  if (dom.freePanel) dom.freePanel.classList.add('hidden');
+  saveGame();
+}
+function toggleFreePanel() { if (UI.freeOpen) closeFreePanel(); else openFreePanel(); }
+function ctlName(c) { return c === 'human' ? '人类' : c === 'parasite' ? '病毒' : '无'; }
+function renderFreePanel() {
+  if (!dom.freeBody) return;
+  const f = freeCfg(); const on = inFree();
+  const h = activeCtlHuman();
+  const activeHumans = W.humans.filter(x => x.alive).length;
+  const expN = W.humans.filter(x => x.alive && x.state === 'exp').length;
+  const zomN = W.humans.filter(x => x.alive && x.state === 'zombie').length;
+  const tsList = [0.25, 0.5, 1, 2, 4];
+  const tsBtns = tsList.map(v => `<button class="fp-btn ${Math.abs((f.timeScale || 1) - v) < 0.01 ? 'on' : ''}" data-fa="ts" data-v="${v}">${v}×</button>`).join('');
+  const ctlBtn = (v, label) => `<button class="fp-btn ${on && S.playerControl === v ? 'on' : ''}" data-fa="ctl" data-v="${v}" ${on ? '' : 'disabled'}>${label}</button>`;
+  const viewBtn = (v, label) => `<button class="fp-btn ${on && S.playerView === v ? 'on' : ''}" data-fa="view" data-v="${v}" ${on ? '' : 'disabled'}>${label}</button>`;
+  const featRows = FEATURE_IDS.map(id => {
+    const inf = FEATURE_INFO[id];
+    const unlocked = featureUnlocked(id);
+    const lv = UPGRADE_MAP[id] ? (S.evolutions[id] | 0) : (S.features[id] ? 1 : 0);
+    return `<div class="fp-feat ${unlocked ? 'on' : ''}">
+      <span class="fp-feat-name">${unlocked ? '🔓' : '🔒'} ${inf.name}${UPGRADE_MAP[id] ? ' <small>Lv.' + lv + '</small>' : ''}</span>
+      <span class="fp-feat-btns">
+        <button class="fp-mini" data-fa="feat" data-id="${id}" data-on="1" ${unlocked && (!UPGRADE_MAP[id] || lv >= 1) ? 'disabled' : ''}>解锁</button>
+        <button class="fp-mini lock" data-fa="feat" data-id="${id}" data-on="0" ${!unlocked && !(UPGRADE_MAP[id] && lv > 0) ? 'disabled' : ''}>锁定</button>
+      </span>
+    </div>`;
+  }).join('');
+  const sw = (key, label, fa) => `<button class="fp-sw ${f[key] ? 'on' : ''}" data-fa="${fa}"><i></i><span>${label}</span><b>${f[key] ? '开' : '关'}</b></button>`;
+  dom.freeBody.innerHTML = `
+    <div class="fp-sec">
+      <h4>🧭 模式 ${on ? '<em class="fp-tag on">自由模式 · 沙盒</em>' : '<em class="fp-tag">标准模式</em>'}</h4>
+      <p class="fp-note">自由模式只是叠加控制/沙盒能力：切换不重置当前世界；默认仍遵守「特征未解锁不生效」「解药需医院发现后才启动」等规则，只有显式打开对应开关才覆盖。</p>
+      <div class="fp-row">
+        <button class="fp-btn wide" data-fa="mode">${on ? '⏏ 退出自由模式（回标准）' : '🛠 进入自由模式'}</button>
+      </div>
+    </div>
+    <div class="fp-sec">
+      <h4>⏱ 时间控制 <em class="fp-tag">${UI.freePaused ? '已暂停' : '运行中'} · ${f.timeScale || 1}×</em></h4>
+      <div class="fp-row">
+        <button class="fp-btn wide ${UI.freePaused ? 'on' : ''}" data-fa="pause" ${on ? '' : 'disabled'}>${UI.freePaused ? '▶ 继续' : '⏸ 暂停'}</button>
+      </div>
+      <div class="fp-row fp-wrap">${tsBtns}</div>
+      <p class="fp-note">timeScale 与 ⏩ 倍速相乘；暂停时模拟步冻结，镜头与面板仍可用。</p>
+    </div>
+    <div class="fp-sec">
+      <h4>🎮 控制对象 / 视角 <em class="fp-tag">${on ? ('控制：' + ctlName(S.playerControl) + ' · 视角：' + (S.playerView === 'human' ? '人类' : '病毒')) : '仅自由模式可用'}</em></h4>
+      <div class="fp-row fp-wrap">${ctlBtn('parasite', '🦠 控制病毒')}${ctlBtn('human', '🧍 控制人类')}${ctlBtn('none', '🤖 无控制')}</div>
+      <div class="fp-row fp-wrap">${viewBtn('parasite', '👁 病毒视角')}${viewBtn('human', '👁 人类视角')}</div>
+      <p class="fp-note" id="fpCtlInfo">${on && S.playerControl === 'human' ? (h ? '受控人类：' + (h.kind === 'medic' ? '医护' : h.state === 'exp' ? '感染者' : h.state === 'zombie' ? '丧尸' : '居民') + ' · 位置 X ' + Math.round(h.x) + ' Z ' + Math.round(h.z) : '未绑定到人类实体') : '输入只作用于受控实体，另一方由 AI 接管（自动AI 关则原地待机）。'}</p>
+    </div>
+    <div class="fp-sec">
+      <h4>👥 实体控制 <em class="fp-tag">人类 ${activeHumans} · 感染 ${expN} · 丧尸 ${zomN} · 孢子 ${W.spores.length}</em></h4>
+      <div class="fp-row fp-wrap">
+        <button class="fp-btn" data-fa="spawn" data-v="human">👤＋ 人类</button>
+        <button class="fp-btn" data-fa="spawn" data-v="medic">🩺＋ 医护</button>
+        <button class="fp-btn" data-fa="spawn" data-v="exp">🦠＋ 感染者</button>
+        <button class="fp-btn" data-fa="spawn" data-v="zombie">🧟＋ 丧尸</button>
+        <button class="fp-btn" data-fa="spawn" data-v="spore">🦠＋ 寄生孢子</button>
+      </div>
+      <div class="fp-row fp-wrap">
+        <button class="fp-btn danger" data-fa="del">🗑 删除最近单位</button>
+        <button class="fp-btn danger" data-fa="clearspores">🧹 清空孢子</button>
+      </div>
+      <p class="fp-note">生成会写入区块数据（重载区块也保留）；删除会同步区块数据并从场景移除，不复制实体。</p>
+    </div>
+    <div class="fp-sec">
+      <h4>🧬 进化控制 <em class="fp-tag">手动解锁 / 锁定特征节点</em></h4>
+      <div class="fp-feats">${featRows}</div>
+    </div>
+    <div class="fp-sec">
+      <h4>🏥 发现 / 研究 状态 <em class="fp-tag">${S.virusDiscovered ? (S.researchUnlocked ? '已发现 · 研究已解锁' : '已发现 · 研究已关闭') : '未发现 · 研究关闭'}</em></h4>
+      <div class="fp-row fp-wrap">
+        <button class="fp-btn" data-fa="disc" ${S.virusDiscovered ? 'disabled' : ''}>🏥 触发发现</button>
+        <button class="fp-btn" data-fa="research" data-on="${S.researchUnlocked ? '0' : '1'}" ${S.virusDiscovered ? '' : 'disabled'}>${S.researchUnlocked ? '🔒 关闭研究' : '🔓 解锁研究'}</button>
+        <button class="fp-btn danger" data-fa="redisc" ${S.virusDiscovered || S.cure > 0 ? '' : 'disabled'}>🕵 重置发现/进度</button>
+      </div>
+      <div class="fp-row fp-cure">
+        <span>💉 cureProgress</span>
+        <input id="fpCureRange" type="range" min="0" max="100" step="1" value="${Math.round(S.cure || 0)}" />
+        <input id="fpCureNum" type="number" min="0" max="100" step="1" value="${Math.round(S.cure || 0)}" />
+        <b>%</b>
+      </div>
+      <p class="fp-note">规则：virusDiscovered=true 时 researchUnlocked 才生效；未发现时解药进度不计算、不增长（设为 0 保持未知状态）。</p>
+    </div>
+    <div class="fp-sec">
+      <h4>⚙️ 规则开关 <em class="fp-tag">显式打开才覆盖默认规则</em></h4>
+      <div class="fp-row fp-wrap">
+        ${sw('god', '🛡 无敌 / 不死亡', 'god')}
+        ${sw('infRes', '💰 无限资源', 'infres')}
+        ${sw('autoAI', '🤖 自动 AI 接管', 'autai')}
+        ${sw('forceRule', '🔓 无视特征锁定', 'force')}
+      </div>
+      <div class="fp-row fp-wrap"><button class="fp-btn" data-fa="grant">🧬＋100 DNA</button></div>
+    </div>`;
+}
+function updateFreeLive() {
+  if (!UI.freeOpen || !dom.freeBody) return;
+  // 轻量刷新：只更新会随模拟变化的数字（不重建 HTML，避免打断滑块拖动）
+  const h = activeCtlHuman();
+  const info = document.getElementById('fpCtlInfo');
+  if (info) setText(info, inFree() && S.playerControl === 'human' ? (h ? '受控人类：' + (h.kind === 'medic' ? '医护' : h.state === 'exp' ? '感染者' : h.state === 'zombie' ? '丧尸' : '居民') + ' · 位置 X ' + Math.round(h.x) + ' Z ' + Math.round(h.z) : '未绑定到人类实体') : '输入只作用于受控实体，另一方由 AI 接管（自动AI 关则原地待机）。');
+  const tags = dom.freeBody.querySelectorAll('.fp-sec h4 em.fp-tag');
+  if (tags.length >= 5) {
+    setText(tags[0], inFree() ? '自由模式 · 沙盒' : '标准模式');
+    setText(tags[1], (UI.freePaused ? '已暂停' : '运行中') + ' · ' + (freeCfg().timeScale || 1) + '×');
+    setText(tags[2], inFree() ? ('控制：' + ctlName(S.playerControl) + ' · 视角：' + (S.playerView === 'human' ? '人类' : '病毒')) : '仅自由模式可用');
+    setText(tags[3], '人类 ' + W.humans.filter(x => x.alive).length + ' · 感染 ' + W.humans.filter(x => x.alive && x.state === 'exp').length + ' · 丧尸 ' + W.humans.filter(x => x.alive && x.state === 'zombie').length + ' · 孢子 ' + W.spores.length);
+    setText(tags[4], S.virusDiscovered ? (S.researchUnlocked ? '已发现 · 研究已解锁' : '已发现 · 研究已关闭') : '未发现 · 研究关闭');
+  }
+  const rng = document.getElementById('fpCureRange');
+  if (rng && document.activeElement !== rng) { const v = Math.round(S.cure || 0); if (+rng.value !== v) rng.value = v; }
+  const num = document.getElementById('fpCureNum');
+  if (num && document.activeElement !== num) { const v = Math.round(S.cure || 0); if (+num.value !== v) num.value = v; }
+}
+function onFreePanelClick(e) {
+  const b = e.target.closest('[data-fa]');
+  if (!b || b.disabled) return;
+  const fa = b.getAttribute('data-fa');
+  if (fa === 'mode') { if (inFree()) setGameMode('standard'); else setGameMode('free'); return; }
+  if (!inFree()) return;
+  if (fa === 'pause') { toggleFreePause(); return; }
+  if (fa === 'ts') { setTimeScale(+b.getAttribute('data-v')); return; }
+  if (fa === 'ctl') { setControl(b.getAttribute('data-v')); return; }
+  if (fa === 'view') { setView(b.getAttribute('data-v')); return; }
+  if (fa === 'spawn') { freeSpawn(b.getAttribute('data-v')); updateHUD(true); return; }
+  if (fa === 'del') { freeDeleteNearest(); updateHUD(true); return; }
+  if (fa === 'clearspores') { clearAllSpores(); toast('🧹 已清空所有寄生孢子', 'gold'); renderFreePanel(); return; }
+  if (fa === 'feat') { setFeatureNode(b.getAttribute('data-id'), b.getAttribute('data-on') === '1'); return; }
+  if (fa === 'disc') { setDiscoveryState(true, true); return; }
+  if (fa === 'redisc') { setDiscoveryState(false, false); return; }
+  if (fa === 'research') { if (S.virusDiscovered) setDiscoveryState(true, b.getAttribute('data-on') === '1'); return; }
+  if (fa === 'god') { freeCfg().god = !freeCfg().god; if (freeCfg().god && inFree()) S.activity = Math.max(S.activity, 70); toast('🛡 无敌/不死亡：' + (freeCfg().god ? '开' : '关'), 'gold'); renderFreePanel(); return; }
+  if (fa === 'infres') { freeCfg().infRes = !freeCfg().infRes; if (freeCfg().infRes && inFree()) S.energy = Math.max(S.energy, 500); toast('💰 无限资源：' + (freeCfg().infRes ? '开' : '关'), 'gold'); renderFreePanel(); return; }
+  if (fa === 'autai') { freeCfg().autoAI = !freeCfg().autoAI; toast('🤖 自动 AI 接管未受控方：' + (freeCfg().autoAI ? '开' : '关'), 'gold'); renderFreePanel(); return; }
+  if (fa === 'force') {
+    freeCfg().forceRule = !freeCfg().forceRule;
+    if (!freeCfg().forceRule) { S.activity = Math.min(S.activity, maxActivity()); if (!S.features.zombieForm) demoteZombies(); }
+    toast('🔓 无视特征锁定（强制挂载全部特征）：' + (freeCfg().forceRule ? '开' : '关'), 'gold');
+    UI.lastActionKey = ''; UI.lastGuide = ''; renderFreePanel(); updateHUD(true); return;
+  }
+  if (fa === 'grant') { S.energy += 100; toast('🧬 DNA +100', 'gold'); updateHUD(true); return; }
+}
+function onFreeBodyInput(e) {
+  const t = e.target;
+  if (!t || !t.id) return;
+  if (t.id === 'fpCureRange' || t.id === 'fpCureNum') {
+    setCureProgress(t.value);
+    const rng = document.getElementById('fpCureRange'), num = document.getElementById('fpCureNum');
+    if (rng && t !== rng) rng.value = t.value;
+    if (num && t !== num) num.value = t.value;
+  }
+}
+
 function endlessWave() { return 1 + Math.floor(S.time / 45) + Math.floor(S.infectedTotal / 25); }
 function continueEndless() {
   closeEnd();
@@ -637,6 +1347,12 @@ function closeEnd() {
 }
 function die(reason) {
   if (S.screen !== 'playing') return;
+  // v2.2 自由模式规则开关：无敌/不死亡（显式开启才覆盖）
+  if (S.gameMode === 'free' && freeCfg().god) {
+    S.activity = Math.max(S.activity, 70); W.droneKill = false;
+    if (S.time - (W.lastGodToast || -99) > 3) { W.lastGodToast = S.time; toast('🛡 无敌模式：抵消了一次死亡（活性恢复）', 'gold'); }
+    return;
+  }
   S.activity = 0; S.screen = 'dead'; S.rubEvent = null;
   if (W.attachHost) { W.attachHost.attached = false; W.attachHost = null; }
   releaseInputs();
@@ -896,6 +1612,16 @@ function getContext() {
 }
 
 function buildGuide(ctx) {
+  if (inFree()) {
+    if (S.playerControl === 'human') {
+      const h = activeCtlHuman();
+      if (!h) return '🧍 自由模式 · 没有受控人类（G 切回病毒 / P 面板生成人类）';
+      if (h.state === 'zombie') return '🧟 操控丧尸：靠近蓝色人类按 E 撕咬（接触感染）· G 切控制 · V 切视角 · P 面板';
+      if (hospitalAt(h.x, h.z)) return '🧍 操控人类 · 已在医院区域：按 E 做检测（区域内有感染者/丧尸 → 病毒被发现、解药研究启动）· G 切控制 · V 切视角';
+      return '🧍 操控人类（' + (h.kind === 'medic' ? '医护' : h.state === 'exp' ? '感染者' : '居民') + '）：WASD/摇杆移动 · E 检测（靠近感染者采样 / 去医院区域）· G 切控制 · V 切视角 · P 面板';
+    }
+    if (S.playerControl === 'none') return '🤖 自由模式 · 无控制：病毒与人类均由 AI 接管（自动AI ' + (freeCfg().autoAI ? '开' : '关') + '）· G 切回控制 · P 面板';
+  }
   if (S.mode === 'parasitic' && S.sporeState === 'seeking') return '🧬 靠近蓝色人类按 E 蹭到手上（被触摸附着）→ 等宿主揉眼时再按 E 侵入';
   if (S.mode === 'parasitic' && S.sporeState === 'attached') {
     if (S.rubEvent && S.rubEvent.active) return '👁 宿主' + S.rubEvent.type + '！马上按 E 或右下角大按钮侵入！';
@@ -1292,6 +2018,18 @@ function updateHumans(dt) {
   for (let i = 0; i < n; i++) {
     const h = hs[i];
     if (!h || !h.alive) continue;
+    // v2.2 自由模式：当前受控人类 —— 手动移动，跳过 AI 决策，但状态机（潜伏→丧尸化 / 解除）照常推进
+    if (h === W.ctlHuman && S.gameMode === 'free' && S.playerControl === 'human') {
+      applyHumanCtl(h, dt);
+      h.cooldown = Math.max(0, (h.cooldown || 0) - dt);
+      if (h.state === 'exp') {
+        if (!featureUnlocked('zombieForm')) { if (h.timer > 0) h.timer = 0; h.carrier = true; }
+        else { h.timer -= dt; if (h.timer <= 0) turnZombie(h); }
+        if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
+      }
+      h.target = null; h.flee = false; h.medTarget = null;
+      continue;
+    }
     if (h.state === 'zombie') {
       h.cooldown = Math.max(0, h.cooldown - dt);
       h.retarget -= dt;
@@ -1761,7 +2499,9 @@ function updatePlayerMovement(dt) {
   W.sprintActive = sprint && W.moving;
 }
 function updateChunksForPlayer() {
-  const changed = refreshChunks(S.player.x, S.player.z);
+  // v2.2：以当前视角锚点加载/卸载区块（看人类时围绕人类流式加载）
+  const A = camAnchorPos();
+  const changed = refreshChunks(A.x, A.z);
   if (W.genQueue.length) processChunkQueue(W.genQueue.length > 20 ? 3 : 2);
 }
 function updateEnvironment(dt) {
@@ -1993,7 +2733,15 @@ function simStep(dt) {
     }
   }
 
-  if (S.mode === 'parasitic' && S.sporeState === 'attached') updateAttachment(dt);
+  // v2.2 自由模式：控制对象校验（受控人类失效 → 退回无控制）
+  if (inFree() && S.playerControl === 'human' && W.ctlHuman && !activeCtlHuman()) {
+    releaseCtlHuman(); S.playerControl = 'none';
+    toast('🎮 受控人类已不可用，已切到「无控制」（AI 接管）', 'warn');
+    renderFreePanel();
+  }
+  // 输入只作用于受控实体：控制病毒 → 手动移动；否则病毒交 AI 接管
+  if (inFree() && S.playerControl !== 'parasite') updateVirusAI(dt);
+  else if (S.mode === 'parasitic' && S.sporeState === 'attached') updateAttachment(dt);
   else updatePlayerMovement(dt);
   if (S.screen !== 'playing') return;
 
@@ -2008,9 +2756,16 @@ function simStep(dt) {
   updateAnimals(dt);
   updateSources(dt);
   updateTowers(dt);
+  updateSpores(dt);
   updateMotes(dt);
   updateDrones(dt);
   if (S.screen !== 'playing') return;
+  // v2.2 自由模式规则开关（显式打开才生效）
+  if (inFree()) {
+    const fcfg = freeCfg();
+    if (fcfg.god && S.activity < 65) S.activity = 65;
+    if (fcfg.infRes && S.energy < 500) S.energy = 500;
+  }
   updateExposure(dt);
   updateTrail(dt);
   updateCure(dt);
@@ -2069,8 +2824,9 @@ function updateCamera(dt, t) {
     if (Math.abs(camera.fov - 58) > 0.05) { camera.fov = 58; camera.updateProjectionMatrix(); }
     return;
   }
-  const P = S.player;
-  const tx = P.x, ty = P.y + 1.25, tz = P.z;
+  // v2.2：视角切换 —— 相机目标跟随 playerView（human → 受控人类 / 最近人类；parasite → 病毒本体）
+  const A = camAnchorPos();
+  const tx = A.x, ty = A.y, tz = A.z;
   if (W.camSnap || !W.camPos || !W.camTgt) {
     W.camTgt = { x: tx, y: ty, z: tz };
     W.camPos = {
@@ -2131,7 +2887,7 @@ function adaptKeys(t) {
 }
 function updatePromptAndAction() {
   if (!dom.promptBox && !dom.actionText) return;
-  const ctx = getContext();
+  const ctx = getActiveContext();
   const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
   const pKey = ctx.type + '|' + (ctx.enabled ? 1 : 0) + '|' + (ctx.urgent ? 1 : 0) + '|' + ctx.prompt + '|' + ctx.btn + '|' + ctx.subBtn + '|' + (attached ? 1 : 0);
   if (pKey !== UI.lastActionKey) {
@@ -2185,6 +2941,11 @@ function updateHUD() {
       setText(dom.cureText, Math.floor(cv) + '%' + (cv >= 70 ? ' ⚠' : ''));
     }
   }
+  // v2.2 自由模式芯片 / 按钮
+  if (dom.freeChip) setText(dom.freeChip, inFree() ? ('🛠 自由 · 控' + (S.playerControl === 'human' ? '人类' : S.playerControl === 'none' ? '无' : '病毒') + ' · 看' + (S.playerView === 'human' ? '人类' : '病毒')) : '🛠 标准');
+  if (dom.freeChip) dom.freeChip.classList.toggle('on', inFree());
+  if (dom.btnFree) dom.btnFree.classList.toggle('on', inFree());
+  if (UI.freeOpen) updateFreeLive();
   // 瞬移 / 倍速按钮
   if (dom.btnTeleport) {
     const cd = S.teleportCooldown || 0, cool = cd > 0;
@@ -2304,7 +3065,7 @@ function closeEvolve() {
   if (!UI.evolveOpen) return;
   UI.evolveOpen = false;
   if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
-  S.paused = UI.helpOpen;
+  S.paused = UI.helpOpen || UI.freePaused;
   lastTime = performance.now();
   saveGame();
   updateHUD();
@@ -2370,7 +3131,7 @@ function closeHelp() {
   if (!UI.helpOpen) return;
   UI.helpOpen = false;
   if (dom.helpModal) dom.helpModal.classList.add('hidden');
-  if (S.screen === 'playing') { S.paused = UI.evolveOpen || UI.helpOpen; lastTime = performance.now(); }
+  if (S.screen === 'playing') { S.paused = UI.evolveOpen || UI.helpOpen || UI.freePaused; lastTime = performance.now(); }
 }
 
 /* =========================================================================
@@ -2396,8 +3157,8 @@ function loop(now) {
   }
 
   if (S.screen === 'playing' && !S.paused) {
-    // 倍速（0.25× / 1× / 2×）：按倍速换算模拟时间，最多 14 个子步
-    let rem = dt * (S.speed || 1);
+    // 倍速（0.25× / 1× / 2×）× 自由模式 timeScale：换算模拟时间，最多 14 个子步
+    let rem = dt * (S.speed || 1) * ((S.gameMode === 'free' && S.freeCfg && S.freeCfg.timeScale) ? S.freeCfg.timeScale : 1);
     for (let i = 0; i < 14 && rem > 1e-4; i++) {
       const step = Math.min(rem, 0.05);
       simStep(step);

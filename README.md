@@ -14,6 +14,25 @@
 - **胜利条件**：累计感染 ≥ 30 且海拔 ≥ 120m → 破界逃逸（可进入无尽模式）。
 - **本地存档**：每 4 秒自动写入 localStorage，刷新/重开可读档继续。
 
+## v2.2 新增（自由模式：沙盒 / 双视角控制）
+- **模式变量**：`S.gameMode = 'standard' | 'free'`。按 `Y` 或 HUD 右上「🛠 自由」切换，`setGameMode()` 只改控制/规则状态并复位控制绑定，**不调用任何世界重建**（世界、区块、疫源、解药进度原样保留）。退出自由模式时 `freeCfg` 回到默认、控制回到 virus。
+- **控制对象** `S.playerControl = 'human' | 'parasite' | 'none'`（按 `G` 循环，或面板按钮）：`setControl()` 直接引用已存在的人类对象（`W.ctlHuman`，不复制实体），释放时调用 `releaseCtlHuman()` 复位其 AI 字段（`target/wanderTimer/flee/medT`）再交回 AI。
+  - human：`applyHumanCtl()` 用 WASD/摇杆（相机相对方向）手动移动受控人类，跳过其 AI 决策但仍推进状态机（exp→丧尸化/携带者、冷却）；`E` → `humanInteract()`：医院区域内 `hospitalTest()`（区域内有暴露者/丧尸/病毒 → `human-test` 发现）、对感染者采样（`human-sample` 发现、`🧪 采样结果`）、受控丧尸 `E` 撕咬。
+  - parasite：原病毒玩法（移动/接触/气溶胶/附着/瞬移/进化面板），未改动。
+  - none：双方 AI。未受控的病毒由 `updateVirusAI()` 接管：飞向最近未感染者、进入交互范围触发 `triggerAction()`、周围 ≥2 目标时自动气溶胶；`freeCfg.autoAI=false` 时原地悬浮。
+- **视角** `S.playerView = 'human' | 'parasite'`（按 `V`）：`camAnchorPos()` 决定相机目标与区块流式加载中心（`updateCamera` / `updateChunksForPlayer` 都改用锚点）；human 视角看 `W.ctlHuman`，没有就旁观离病毒最近的人类。`unloadChunk()` 不会卸载 `ctlHuman` 所在区块，避免受控实体被卸载丢失。
+- **输入隔离**：`onKeyDown` 中 E→`performAction()`（human 控制走人类互动 / none 忽略）、R→`performAerosol()`（非病毒控制直接提示禁用）、F/T/B 仅控制病毒时可用；触摸按钮同样走 `performAction/performAerosol`；`getActiveContext()` 给不同控制对象不同的上下文/引导（`buildGuide`）。
+- **自由面板**（`#freePanel`，`renderFreePanel()` + `onFreePanelClick/onFreeBodyInput` 事件委托）：
+  - 时间：`toggleFreePause()`（`UI.freePaused` → `S.paused`，与进化/帮助面板互不覆盖）、`setTimeScale(0.25~4)`，主循环 `dt × S.speed × timeScale`；
+  - 实体：`freeSpawn('human'|'medic'|'exp'|'zombie'|'spore')`、`freeDeleteNearest()`、`clearAllSpores()`；人类/感染者/丧尸写入 `ch.info.humans` 并维护 `ch.mem`（`humansTotal/exposed/zombies/medicsDown`），删除时置 `removed=true` 并同步 `mem`，区块重建不会复活；寄生孢子 `W.spores` 是自动寻敌并 `exposeHuman(h,'spore')` 的独立单位（最多 16 个）；
+  - 进化：`setFeatureNode(id, on)` 手动解锁/锁定 12 个特征节点（解锁 evolve 节点至少 Lv.1；锁定 horde/zombieForm 会 `demoteZombies()` 把场上丧尸退回暴露者携带者并修正区块记忆）；
+  - 发现/研究：`setDiscoveryState(disc, research)`、`setCureProgress(0~100)`（滑块/数字框）—— 仍以 `virusDiscovered` 为前提，未发现时进度不计算；
+  - 规则开关：`freeCfg.god`（`die()` 拦截 + 活性下限 65）、`freeCfg.infRes`（DNA 维持 ≥500）、`freeCfg.autoAI`、`freeCfg.forceRule`（`featureUnlocked()` 无视锁定，用于强制挂载；关闭时回落活性上限并退回丧尸）。
+- **规则默认生效**：`freeSpawn('zombie')` 在未解锁 `zombieForm` 且未开 `forceRule` 时会被拒绝并提示；未发现病毒时 `cureRatePerSec()==0` 不变。
+- **存档**：新增 `gameMode / playerView / playerControl / freeCfg`；读档时人类控制会重新就近绑定一个已存在的人类（不新建），孢子实体不跨存档（`resetWorldData()` 清理）。
+- **调试 API**（`window.__ZV__`）：`inFree/setGameMode/toggleFreeMode/setControl/cycleControl/setView/toggleView/freeCfg/openFreePanel/closeFreePanel/toggleFreePanel/setTimeScale/toggleFreePause/freeSpawn/freeDeleteNearest/clearAllSpores/spawnSpore/removeHumanEntity/setFeatureNode/demoteZombies/setDiscoveryState/setCureProgress/performAction/performAerosol/humanInteract/hospitalTest/getActiveContext/camAnchorPos`；`state()` 增加 `gameMode/control/view/free/freePanelOpen/freePaused/timeScale/ctl/ctlInList/anchor/spores/pausedFlag`。
+- **新热键**：`Y` 自由模式 · `P` 面板 · `G` 切换控制对象 · `V` 切换视角（Esc 优先关面板；输入框聚焦时不触发）。
+
 ## v2.1 新增（逻辑规则）
 - **特征/进化锁定**：`FEATURE_INFO` 里 12 个特征节点开局全部 `unlocked=false`。`up(id)` 在特征未解锁时恒返回 0 —— 没解锁就不加活性上限 / 紫外线抗性 / 暴露系数 / 尸群加成，也不挂任何能力。读档时 `syncFeaturesFromEvolutions()` 用已买等级还原特征位。
 - **丧尸化是特征**：暴露者潜伏到点不再默认变形。只有解锁「尸群本能」Lv.1（`zombieForm` 特征）后，暴露者到点才会死亡并变成丧尸（丧尸外观 + 追咬）；解锁前暴露者只是稳定携带者（`timer=0`、`carrier=true`，照常计入累计感染）。解锁那一刻场上携带者立刻转化。旧存档里已有丧尸（`zombiesTotal>0`）自动视为已解锁。
@@ -42,6 +61,7 @@
 直接双击 `index.html`，或 `python3 -m http.server 8765` 后访问 `http://127.0.0.1:8765/`。
 
 ## 版本
+v2.2（自由模式沙盒 / 双视角控制：控制对象与视角切换、输入隔离、时间/实体/进化/发现状态/规则开关面板）——在 v2.1 基础上叠加，存档向下兼容。
 v2.1（特征默认未解锁 / 解药默认关闭 / 医院发现触发链 / 丧尸化与气溶胶免疫改为特征节点）——在 v2.0 基础上收紧逻辑规则，存档格式向下兼容（v1、v2.0 存档可继续读取）。
 v2.0（跨国大海 / 民宅室内 / 医护人员与解药 / 人类逃亡 / 瞬移 / 倍速 / 无尽模式）——在 v1.0 基础上迭代，存档格式保持兼容（v1 存档可继续读取）。
 v1.0

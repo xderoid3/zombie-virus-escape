@@ -4,10 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#06100c" />
-<meta name="description" content="丧尸病毒：无限逃逸 v2.1 —— 3D 无边界丧尸病毒进化游戏。寄生或自由生存，通过触摸、揉眼、水源、空气、动物与网络传播；有医院发现链、默认关闭的解药研究、特征解锁、跨国大海、民宅室内、人类逃亡、120 秒瞬移、0.25×/2× 倍速与无尽模式。" />
+<meta name="description" content="丧尸病毒：无限逃逸 v2.2 —— 3D 无边界丧尸病毒进化游戏。寄生或自由生存，通过触摸、揉眼、水源、空气、动物与网络传播；有医院发现链、默认关闭的解药研究、特征解锁、自由模式（沙盒双视角：控制人类/病毒/AI 托管、时间控制、实体生成、特征解锁与规则开关）、跨国大海、民宅室内、人类逃亡、120 秒瞬移、0.25×/2× 倍速与无尽模式。" />
 <title>丧尸病毒：无限逃逸 · 3D 无界进化</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308100c'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%2388ff3c'/%3E%3Ccircle cx='26' cy='28' r='4' fill='%2308100c'/%3E%3Ccircle cx='39' cy='31' r='3' fill='%2308100c'/%3E%3Cpath d='M24 40 Q32 46 41 39' stroke='%2308100c' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="style.css?v=2.1" />
+<link rel="stylesheet" href="style.css?v=2.2" />
 </head>
 <body>
 <canvas id="game"></canvas>
@@ -17,7 +17,7 @@
 <!-- ===================== HUD ===================== -->
 <div id="hud" class="hidden">
   <div class="hud-tl glass">
-    <div class="hud-mode"><span class="brand-mini">ZV</span><span id="hudMode">寄生型</span><span class="ver-pill" id="verTagHud">v2.1</span></div>
+    <div class="hud-mode"><span class="brand-mini">ZV</span><span id="hudMode">寄生型</span><span class="ver-pill" id="verTagHud">v2.2</span></div>
     <div class="bar-wrap">
       <div class="bar-label"><span>活性</span><b id="hpText">100</b></div>
       <div class="bar hp"><i id="hpFill" style="width:100%"></i></div>
@@ -32,6 +32,7 @@
       <span class="chip alt">↕ <b id="altText">0</b> m</span>
       <span class="chip country" id="countryText">🌍 …</span>
       <span class="chip coord" id="coordText">X 0 · Z 0</span>
+      <span class="chip free-chip" id="freeChip" title="游戏模式：标准 / 自由模式（沙盒双视角）">🛠 标准</span>
     </div>
     <div class="save-line" id="saveLine">💾 自动存档已开启</div>
   </div>
@@ -61,6 +62,7 @@
       <button id="btnTeleport" class="btn-top tele" aria-label="瞬移">⚡ <span id="teleLabel">瞬移 T</span></button>
       <button id="btnSpeed" class="btn-top speed" aria-label="倍速">⏩ <span id="speedLabel">1×</span></button>
       <button id="btnEvolve" class="btn-top evolve">🧬 <span>进化</span> <span class="key">B</span><i class="dot hidden" id="evolveDot"></i></button>
+      <button id="btnFree" class="btn-top free" aria-label="自由模式面板">🛠 <span id="freeLabel">自由</span> <span class="key">P</span></button>
       <button id="btnHelp" class="btn-top help" aria-label="玩法说明">?</button>
     </div>
   </div>
@@ -100,7 +102,7 @@
   </div>
 
   <div class="desktop-hints" id="deskHints">
-    <span><b>WASD</b> 移动</span><span><b>鼠标拖动</b> 视角</span><span><b>空格</b> 上升</span><span><b>C</b> 下降</span><span><b>Shift</b> 加速</span><span><b>E</b> 互动</span><span><b>R</b> 气溶胶</span><span><b>T</b> 瞬移</span><span><b>X</b> 倍速</span><span><b>B</b> 进化</span>
+    <span><b>WASD</b> 移动</span><span><b>鼠标拖动</b> 视角</span><span><b>空格</b> 上升</span><span><b>C</b> 下降</span><span><b>Shift</b> 加速</span><span><b>E</b> 互动</span><span><b>R</b> 气溶胶</span><span><b>T</b> 瞬移</span><span><b>X</b> 倍速</span><span><b>B</b> 进化</span><span><b>P</b> 自由模式/面板</span>
   </div>
 </div>
 
@@ -109,9 +111,9 @@
   <div class="start-shade"></div>
   <div class="start-wrap">
     <header class="brand">
-      <div class="kicker">ZOMBIE VIRUS · INFINITE ESCAPE <span id="verTag">v2.1</span></div>
+      <div class="kicker">ZOMBIE VIRUS · INFINITE ESCAPE <span id="verTag">v2.2</span></div>
       <h1>丧尸病毒<span>：</span>无限逃逸</h1>
-      <p class="tagline">你是一枚丧尸病毒。在 <b>3D 无边界世界</b>里<b>存活</b>、<b>传播</b>、<b>进化</b>，再冲上 120 米高空<b>破界逃逸</b>。v2.1：特征默认未解锁（尸群本能才解锁丧尸化）、解药研究默认关闭，只有在医院被感染者/病毒闯入检测到后才开始研发；跨国大海、民宅室内、人类逃亡、瞬移、倍速、无尽模式。</p>
+      <p class="tagline">你是一枚丧尸病毒。在 <b>3D 无边界世界</b>里<b>存活</b>、<b>传播</b>、<b>进化</b>，再冲上 120 米高空<b>破界逃逸</b>。v2.2：自由模式（沙盒双视角：控制人类/病毒/AI 托管、时间/实体/进化/规则开关，切模式不重置世界）；特征默认未解锁（尸群本能才解锁丧尸化）、解药研究默认关闭，只有在医院被感染者/病毒闯入检测到后才开始研发；跨国大海、民宅室内、人类逃亡、瞬移、倍速、无尽模式。</p>
     </header>
 
     <div class="start-main">
@@ -174,6 +176,7 @@
         <span>🏠 可进入的各式民宅</span>
         <span>🏥 医院发现 → 解药才启动</span>
         <span>🔒 特征默认未解锁</span>
+        <span>🛠 自由模式（沙盒双视角）</span>
         <span>⚡ 120 秒瞬移 1300m</span>
         <span>⏱ 0.25× / 1× / 2× 倍速</span>
         <span>♾ 无尽模式</span>
@@ -197,6 +200,18 @@
     </div>
     <div id="upgradeList" class="upgrade-list"></div>
     <div class="sheet-foot">累计感染 <b id="evoInf">0</b> 人 · 已进化 <b id="evoCount">0</b> 级 · 关闭后继续游戏</div>
+  </div>
+</div>
+
+<!-- ===================== v2.2 自由模式面板（沙盒 / 双视角控制） ===================== -->
+<div id="freePanel" class="overlay hidden">
+  <div class="sheet glass-strong free-sheet">
+    <div class="sheet-head">
+      <div class="sh-title"><h2>🛠 自由模式面板</h2><p>沙盒：时间 / 实体 / 进化 / 发现状态 / 规则开关 · 打开面板时模拟继续运行（按 P 或 Esc 关闭）</p></div>
+      <button id="btnCloseFree" class="close-x" aria-label="关闭">✕</button>
+    </div>
+    <div id="freeBody" class="free-body"></div>
+    <div class="sheet-foot">热键：<b>Y</b> 自由模式开关 · <b>G</b> 切控制对象（病毒→人类→无）· <b>V</b> 切视角 · <b>P</b> 面板 · <b>E</b> 只作用于当前受控实体</div>
   </div>
 </div>
 
@@ -243,7 +258,7 @@
           </ul>
         </section>
         <section>
-          <h3>🔒 特征解锁（v2.1：默认全部未解锁）</h3>
+          <h3>🔒 特征解锁（v2.2：默认全部未解锁）</h3>
           <ul>
             <li>所有进化特征开局都是 <b>unlocked=false</b>：没解锁的特征<b>不参与任何判定</b>，不加属性、不改外观、不挂能力。</li>
             <li>「尸群本能」Lv.1 = 解锁 <b>丧尸化</b>：暴露者潜伏到点才会死亡并变成丧尸（丧尸外观 + 追咬）。<b>解锁前暴露者只是稳定携带者</b>，不会变成丧尸，你已经感染的照常计数。</li>
@@ -251,7 +266,7 @@
           </ul>
         </section>
         <section>
-          <h3>🏥 医院发现链与解药（v2.1：解药默认关闭）</h3>
+          <h3>🏥 医院发现链与解药（v2.2：解药默认关闭）</h3>
           <ul>
             <li>每个城市（出生城市必有一所）都有一栋<b>白墙红腰带、屋顶大红十字</b>的医院，楼外扩 5 米就是<b>医院区域</b>。</li>
             <li>开局解药进度恒为 <b>0</b>、研究未解锁（左上角显示「<b>未发现</b>」）。人类未知状态下不会凭空研发。</li>
@@ -286,6 +301,16 @@
         </section>
       </div>
       <div class="help-controls">
+        <h3>🛠 自由模式（v2.2 沙盒 / 双视角控制）</h3>
+        <ul class="help-ul">
+          <li>按 <b>Y</b> 或右上 <b>🛠 自由</b> 在 <b>标准模式 ↔ 自由模式</b>（<code>gameMode = 'standard' | 'free'</code>）间切换，<b>不重置当前世界</b>；按 <b>P</b> 打开自由面板。</li>
+          <li>控制对象 <code>playerControl</code>：<b>病毒</b>（移动/感染/传播/附着/进化）· <b>人类</b>（WASD/摇杆移动，E 进医院检测、对感染者采样、丧尸撕咬）· <b>无</b>（双方 AI 托管）。按 <b>G</b> 循环切换。</li>
+          <li>视角 <code>playerView</code>：<b>病毒 / 人类</b>，按 <b>V</b> 切换，相机目标与区块流式加载跟着切；<b>输入只作用于当前受控实体</b>，另一方由 AI 接管（自动AI 关则原地待机），不复制实体、不改状态机。</li>
+          <li>面板五大块：<b>时间</b>（暂停/继续、timeScale 0.25×~4×）· <b>实体</b>（生成人类/医护/感染者/丧尸/寄生孢子，删除最近单位、清空孢子）· <b>进化</b>（手动解锁/锁定 12 个特征节点，锁定丧尸化会把场上丧尸退回携带者）· <b>发现/研究状态</b>（触发/重置 virusDiscovered、researchUnlocked、cureProgress 0~100）· <b>规则开关</b>（无敌/不死亡、无限资源、自动AI、无视特征锁定）。</li>
+          <li>自由模式<b>默认仍遵守</b>特征锁定与医院发现规则（比如没解锁丧尸化时「生成丧尸」会被拒绝、未发现时解药不增长），只有显式打开对应开关才覆盖。</li>
+        </ul>
+      </div>
+      <div class="help-controls">
         <h3>🎮 操作</h3>
         <div class="ctrl-grid">
           <span><b>移动</b> WASD / 左手摇杆（推到底加速）</span>
@@ -297,6 +322,7 @@
           <span><b>瞬移</b> T / ⚡ 按钮（120 秒一次）</span>
           <span><b>倍速</b> X / ⏩ 按钮（1× / 2× / 0.25×）</span>
           <span><b>进化</b> B / 顶部「进化」</span>
+          <span><b>自由模式</b> Y 开关 · P 面板 · G 控制对象 · V 视角</span>
           <span><b>存档</b> 每 4 秒自动写入本机 localStorage</span>
         </div>
       </div>
@@ -326,7 +352,7 @@
 <script>
 // 资源按顺序加载，带自动重试（GitHub Pages 偶发 503/网络抖动时自动再拉一次）
 (function () {
-  var files = ['vendor/three.min.js?v=2.1', 'js/config.js?v=2.1', 'js/world.js?v=2.1', 'js/game.js?v=2.1'];
+  var files = ['vendor/three.min.js?v=2.2', 'js/config.js?v=2.2', 'js/world.js?v=2.2', 'js/game.js?v=2.2'];
   var i = 0;
   function loadNext() {
     if (i >= files.length) return;

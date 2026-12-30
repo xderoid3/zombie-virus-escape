@@ -2,7 +2,7 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '2.1';
+const VERSION = '2.2';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
 const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
@@ -206,6 +206,11 @@ const S = {
   cure: 0, cureStage: 0, lastCureToast: -99,
   // ---- v2.1：特征锁定 / 医院发现链 / 解药研究默认关闭 ----
   features: {}, virusDiscovered: false, researchUnlocked: false, discoveredAt: null, discoveredBy: '',
+  // ---- v2.2 自由模式（沙盒 / 双视角控制，局内切换不重置世界）----
+  gameMode: 'standard',        // 'standard' | 'free'
+  playerControl: 'parasite',   // 'human' | 'parasite' | 'none'
+  playerView: 'parasite',      // 'human' | 'parasite'
+  freeCfg: { timeScale: 1, god: false, infRes: false, autoAI: true, forceRule: false },
   medicsPool: MEDIC_POOL0,
   teleportCooldown: 0, speed: 1,
   countryInf: {}, visited: {}, curCountry: null, curCountryId: null, curOcean: false,
@@ -216,8 +221,10 @@ const W = {
   humans: [], animals: [], sources: [], towers: [], motes: [], drones: [],
   genQueue: [], pcx: null, pcz: null, nextId: 1,
   camSnap: true, forceQueue: false, attachHost: null,
-  chunkBuilds: 0, lastUnload: 0
+  chunkBuilds: 0, lastUnload: 0,
+  ctlHuman: null, spores: [], aiAng: 0, lastFreeToast: -99
 };
+const FREE_CFG0 = () => ({ timeScale: 1, god: false, infRes: false, autoAI: true, forceRule: false });
 const ENV = { el: 0.5, dayF: 1, inWater: false, uvDrain: 0, night: false };
 const UI = { evolveOpen: false, helpOpen: false, endOpen: false, selMode: 'parasitic', lastActionKey: '', lastGuide: '', touch: false };
 
@@ -311,7 +318,8 @@ const FEATURE_INFO = {
 };
 const FEATURE_IDS = Object.keys(FEATURE_INFO);
 function makeFeatures() { const o = {}; for (let i = 0; i < FEATURE_IDS.length; i++) o[FEATURE_IDS[i]] = false; return o; }
-function featureUnlocked(id) { return !!(S && S.features && S.features[id]); }
+// v2.2：forced=true（自由模式显式打开「无视特征锁定」开关）时，所有特征按已解锁处理（覆盖规则）
+function featureUnlocked(id) { return !!((S && S.features && S.features[id]) || (S && S.freeCfg && S.freeCfg.forceRule)); }
 function unlockFeature(id) {
   if (!FEATURE_INFO[id]) return false;
   if (!S.features) S.features = makeFeatures();
@@ -426,13 +434,16 @@ function makeHouseSpec(ox, oz, lx, lz, rng, reg) {
 /* ---------------- 医院（v2.1 发现病毒的触发区域） ----------------
  * 白墙 + 红色腰带 + 屋顶红十字；医院区域 = 楼体占地外扩 zone(=5m) 的矩形。
  * 触发：病毒本体 / 暴露者 / 丧尸进入医院区域，或区域内发生感染、死亡(转化)、异常被检测到 → 人类发现病毒。 */
-function makeHospitalSpec(ox, oz, lx, lz) {
+function makeHospitalSpec(ox, oz, lx, lz, force) {
   const bx = ox + lx, bz = oz + lz;
   const baseH = terrainHeight(bx, bz);
-  if (baseH < 0.55) return null;
   const w = 15, d = 11;
-  if (terrainHeight(bx - w / 2, bz - d / 2) < 0.3 || terrainHeight(bx + w / 2, bz + d / 2) < 0.3) return null;
-  if (terrainHeight(bx - w / 2, bz + d / 2) < 0.3 || terrainHeight(bx + w / 2, bz - d / 2) < 0.3) return null;
+  // v2.2 修复：主城医院必出——force 时跳过地形高度剔除（原先某些种子主城四个街区地形偏低 → 整城无医院）
+  if (!force) {
+    if (baseH < 0.55) return null;
+    if (terrainHeight(bx - w / 2, bz - d / 2) < 0.3 || terrainHeight(bx + w / 2, bz + d / 2) < 0.3) return null;
+    if (terrainHeight(bx - w / 2, bz + d / 2) < 0.3 || terrainHeight(bx + w / 2, bz - d / 2) < 0.3) return null;
+  }
   const y = Math.min(baseH, terrainHeight(bx + w * 0.3, bz + d * 0.3)) - 0.8;
   return { x: bx, z: bz, w, d, h: 8.5, y, zone: 5, name: '医院' };
 }
@@ -476,7 +487,7 @@ function chunkInfo(cx, cz) {
         if (lx === 0 && lz === 0) continue;
         // v2.1 医院（发现病毒的触发区域）：主城必出，其余城市每所街区 34% 概率尝试
         if (hospitals.length === 0 && (mainCity || rng() < 0.34)) {
-          const hp = makeHospitalSpec(ox, oz, lx, lz);
+          const hp = makeHospitalSpec(ox, oz, lx, lz, mainCity);
           if (hp) {
             hospitals.push(hp);
             footprints.push({ minX: hp.x - hp.w / 2, maxX: hp.x + hp.w / 2, minZ: hp.z - hp.d / 2, maxZ: hp.z + hp.d / 2, hospital: true, top: hp.y + hp.h + 2.6 });
@@ -636,7 +647,7 @@ function ensureChunkMem(cx, cz) {
   const info = chunkInfo(cx, cz);
   if (!m) {
     m = {
-      humansTotal: info.humans.length, exposed: 0, zombies: 0,
+      humansTotal: info.humans.filter(hp => hp && !hp.removed).length, exposed: 0, zombies: 0,
       waterInf: info.sources.map(() => false), towerInf: false,
       animalsInf: 0, animalsTotal: info.animals.length, medicsDown: 0
     };
