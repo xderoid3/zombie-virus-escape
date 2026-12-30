@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#06100c" />
+<meta name="description" content="丧尸病毒：无限逃逸 —— 3D 无边界丧尸病毒进化游戏。寄生或自由生存，通过触摸、揉眼、水源、空气、动物与网络传播，躲避消杀无人机，冲上 120 米高空破界逃逸。" />
+<title>丧尸病毒：无限逃逸 · 3D 无界进化</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308100c'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%2388ff3c'/%3E%3Ccircle cx='26' cy='28' r='4' fill='%2308100c'/%3E%3Ccircle cx='39' cy='31' r='3' fill='%2308100c'/%3E%3Cpath d='M24 40 Q32 46 41 39' stroke='%2308100c' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css?v=1.0" />
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="fxHurt"></div>
+<div id="fxGlow"></div>
+
+<!-- ===================== HUD ===================== -->
+<div id="hud" class="hidden">
+  <div class="hud-tl glass">
+    <div class="hud-mode"><span class="brand-mini">ZV</span><span id="hudMode">寄生型</span><span class="ver-pill" id="verTagHud">v1.0</span></div>
+    <div class="bar-wrap">
+      <div class="bar-label"><span>活性</span><b id="hpText">100</b></div>
+      <div class="bar hp"><i id="hpFill" style="width:100%"></i></div>
+    </div>
+    <div class="chips">
+      <span class="chip dna">🧬 <b id="dnaText">0</b> DNA</span>
+      <span class="chip alt">↕ <b id="altText">0</b> m</span>
+      <span class="chip coord" id="coordText">X 0 · Z 0</span>
+    </div>
+    <div class="save-line" id="saveLine">💾 自动存档已开启</div>
+  </div>
+
+  <div class="hud-tc">
+    <div class="obj-card glass">
+      <div class="exp-row"><span class="exp-label">暴露度</span><div class="bar exp"><i id="expFill" style="width:0%"></i></div><b id="expText">0%</b></div>
+      <div class="obj-chips">
+        <span class="obj-chip" id="obj1">🦠 累计感染 <b>0/30</b></span>
+        <span class="obj-chip" id="obj2">☁ 升空 <b>0/120m</b></span>
+        <span class="obj-chip" id="obj3">☣ 暴发 <b>Lv.0</b></span>
+      </div>
+    </div>
+    <button id="escapeBtn" class="escape-btn" disabled>
+      <span class="esc-ico">🚀</span>
+      <span class="esc-txt"><b>破界逃逸</b><small id="escapeBtnSub">累计感染 0/30 · 高度 0/120m</small></span>
+    </button>
+  </div>
+
+  <div class="hud-tr">
+    <div class="pill-stats glass">
+      <div class="pstat"><b id="infText">0</b><span>累计感染</span></div>
+      <div class="pstat"><b id="zomText">0</b><span>尸群</span></div>
+      <div class="pstat"><b id="srcText">0</b><span>活跃疫源</span></div>
+    </div>
+    <div class="tr-btns">
+      <button id="btnEvolve" class="btn-top evolve">🧬 <span>进化</span> <span class="key">B</span><i class="dot hidden" id="evolveDot"></i></button>
+      <button id="btnHelp" class="btn-top help" aria-label="玩法说明">?</button>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+  <div id="banner" class="banner hidden"><div class="banner-inner"><b id="bannerTitle"></b><span id="bannerSub"></span></div></div>
+
+  <div id="envTag" class="env-tag hidden"></div>
+
+  <div id="promptBox">
+    <div class="prompt-guide" id="guideText"></div>
+    <div class="prompt-line">
+      <div class="prompt-action" id="actionText"><b>E</b> <span>靠近目标互动</span></div>
+      <button id="btnDetach" class="btn-detach hidden">脱离宿主 <span>F</span></button>
+    </div>
+  </div>
+
+  <!-- 触屏摇杆 -->
+  <div id="joyZone" class="touch-only">
+    <div id="joyBase">
+      <div class="joy-arrows"><i>▲</i><i>▼</i><i>◀</i><i>▶</i></div>
+      <div id="joyKnob"></div>
+    </div>
+    <span class="joy-hint">推到底 = 加速</span>
+  </div>
+
+  <!-- 触屏右侧按钮 -->
+  <div id="touchRight" class="touch-only">
+    <div class="vert-btns">
+      <button id="btnUp" class="tbtn hold" aria-label="上升">⬆<small>上升</small></button>
+      <button id="btnDown" class="tbtn hold" aria-label="下降">⬇<small>下降</small></button>
+    </div>
+    <div class="act-cluster">
+      <button id="btnAerosol" class="tbtn air hidden" aria-label="释放气溶胶">☁<small>气溶胶</small></button>
+      <button id="btnAct" class="act-btn" disabled><span id="btnActMain">互动</span><small id="btnActSub">靠近目标</small></button>
+    </div>
+  </div>
+
+  <div class="desktop-hints" id="deskHints">
+    <span><b>WASD</b> 移动</span><span><b>鼠标拖动</b> 视角</span><span><b>空格</b> 上升</span><span><b>C</b> 下降</span><span><b>Shift</b> 加速</span><span><b>E</b> 互动</span><span><b>R</b> 气溶胶</span><span><b>B</b> 进化</span>
+  </div>
+</div>
+
+<!-- ===================== 开始界面 ===================== -->
+<section id="screenStart" class="screen active">
+  <div class="start-shade"></div>
+  <div class="start-wrap">
+    <header class="brand">
+      <div class="kicker">ZOMBIE VIRUS · INFINITE ESCAPE <span id="verTag">v1.0</span></div>
+      <h1>丧尸病毒<span>：</span>无限逃逸</h1>
+      <p class="tagline">你是一枚丧尸病毒。在 <b>3D 无边界世界</b>里<b>存活</b>、<b>传播</b>、<b>进化</b>，再冲上 120 米高空<b>破界逃逸</b>。</p>
+    </header>
+
+    <div class="start-main">
+      <div class="mode-grid">
+        <button class="mode-card" data-mode="parasitic" id="modeParasitic">
+          <div class="mc-head">
+            <span class="mc-ico">🦠</span>
+            <div class="mc-title"><b>寄生型</b><small>先被触摸，再趁揉眼侵入</small></div>
+            <span class="mc-check">✓</span>
+          </div>
+          <ul>
+            <li>开局是游离孢子：靠近人类按 <em>E</em> 蹭到手上，<b>必须被人类触摸</b>才能附着</li>
+            <li>附着后等宿主<b>揉眼睛 / 摸口鼻 / 抓挠</b>，趁隙按 <em>E</em> 侵入</li>
+            <li>附着时<b>活性不流失</b>，脱离后更怕紫外线，但擅长潜行</li>
+          </ul>
+          <div class="mc-tags"><span>潜行</span><span>揉眼事件</span><span>0 号宿主</span></div>
+        </button>
+
+        <button class="mode-card" data-mode="free" id="modeFree">
+          <div class="mc-head">
+            <span class="mc-ico">🌫️</span>
+            <div class="mc-title"><b>自由型</b><small>不寄生，直接接触感染</small></div>
+            <span class="mc-check">✓</span>
+          </div>
+          <ul>
+            <li>不寄生也能独立存活：靠近人类按 <em>E</em>，<b>直接接触感染</b></li>
+            <li>环境抗性更强：<b>紫外线伤害减半</b>，夜间活性恢复更快</li>
+            <li>适合主动出击，但少了宿主遮蔽，要更早学会躲避消杀</li>
+          </ul>
+          <div class="mc-tags"><span>独立存活</span><span>直接感染</span><span>高环境抗性</span></div>
+        </button>
+      </div>
+
+      <div class="start-actions">
+        <button id="btnStart" class="btn btn-primary big"><span id="btnStartLabel">以「寄生型」开始</span><span class="arr">→</span></button>
+        <button id="btnContinue" class="btn btn-ghost" disabled>读取本地存档</button>
+      </div>
+      <div class="save-preview" id="savePreview">还没有本地存档，开始后每 4 秒自动保存。</div>
+
+      <div class="feature-row">
+        <span>🌍 地图无长宽高上限</span>
+        <span>💾 本地自动存档</span>
+        <span>📡 水源 / 空气 / 动物 / 网络传播</span>
+        <span>🚁 消杀无人机追击</span>
+      </div>
+    </div>
+
+    <footer class="start-foot">
+      <button id="btnHelpStart" class="link-btn">📖 玩法说明</button>
+      <span class="foot-note">电脑：WASD + 鼠标拖动视角 · 手机：左手摇杆 + 右手拖动视角 · 存档只保存在本机浏览器</span>
+    </footer>
+  </div>
+</section>
+
+<!-- ===================== 进化面板 ===================== -->
+<div id="evolvePanel" class="overlay hidden">
+  <div class="sheet glass-strong">
+    <div class="sheet-head">
+      <div class="sh-title"><h2>🧬 病毒进化</h2><p>本局暂停中 · 消耗 DNA 升级你的丧尸病毒</p></div>
+      <div class="sheet-dna">🧬 <b id="evoDna">0</b> <span>DNA</span></div>
+      <button id="btnCloseEvolve" class="close-x" aria-label="关闭">✕</button>
+    </div>
+    <div id="upgradeList" class="upgrade-list"></div>
+    <div class="sheet-foot">累计感染 <b id="evoInf">0</b> 人 · 已进化 <b id="evoCount">0</b> 级 · 关闭后继续游戏</div>
+  </div>
+</div>
+
+<!-- ===================== 帮助弹窗 ===================== -->
+<div id="helpModal" class="overlay hidden">
+  <div class="sheet glass-strong help-sheet">
+    <div class="sheet-head">
+      <div class="sh-title"><h2>📖 玩法说明</h2><p>一分钟看懂怎么存活、传播和逃逸</p></div>
+      <button id="btnCloseHelp" class="close-x" aria-label="关闭">✕</button>
+    </div>
+    <div class="help-body">
+      <div class="help-grid">
+        <section>
+          <h3>🎯 目标：存活 → 扩散 → 逃逸</h3>
+          <ul>
+            <li><b>存活</b>：活性归零病毒就会失活。白天日晒会缓慢灼烧，夜晚恢复活性；吃地图上的绿色<b>生物质</b>可回血并 +DNA。</li>
+            <li><b>扩散</b>：累计感染 <b>30 人</b>并冲上 <b>120m 高度</b>，点击「破界逃逸」即可通关并进入无尽模式。</li>
+            <li><b>地图</b>：程序化无限世界——X、Z、高度都没有边界，城市、湖泊、森林会随你移动不断生成。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>🦠 两种开局</h3>
+          <ul>
+            <li><b>寄生型</b>：靠近人类按 <em>E</em> 蹭到手上（被触摸）→ 等宿主揉眼/摸口鼻时出现提示，立刻按 <em>E</em> 侵入 → 0 号宿主变成丧尸。附着时不会掉活性。</li>
+            <li><b>自由型</b>：靠近人类直接按 <em>E</em> 接触感染；紫外伤害减半、夜间恢复更快，适合主动出击。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>📡 传播途径（在「进化」里解锁）</h3>
+          <ul>
+            <li><b>接触 / 揉眼</b>：按 E 感染身边的人，丧尸也会主动追咬。</li>
+            <li><b>水源</b>：靠近城市喷泉或野外的湖泊按 E 污染，饮水的人会陆续感染。</li>
+            <li><b>空气</b>：按 R 释放气溶胶，范围感染人类（升级动物后也感染动物）。</li>
+            <li><b>动物</b>：靠近飞鸟/老鼠/狗按 E 感染，它们会替你追人、把病毒带到远方。</li>
+            <li><b>网络</b>：入侵城市信号塔，塔会通过手机网络批量"同步"感染附近的人。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>🚁 消杀无人机与暴露度</h3>
+          <ul>
+            <li>传播会升高<b>暴露度</b>，达到阈值会招来<b>消杀无人机</b>，靠近时持续灼烧你的活性。</li>
+            <li>加速逃跑、升空、潜入水中或附身宿主都能甩掉它；「伪装蛋白」降低暴露增长，「消毒抗性」减伤。</li>
+            <li>寄生附着时不会掉活性也不会被无人机锁定。</li>
+          </ul>
+        </section>
+      </div>
+      <div class="help-controls">
+        <h3>🎮 操作</h3>
+        <div class="ctrl-grid">
+          <span><b>移动</b> WASD / 左手摇杆（推到底加速）</span>
+          <span><b>视角</b> 鼠标或手指在画面上拖动 · 滚轮缩放</span>
+          <span><b>上升 / 下降</b> 空格 / C · 右侧 ⬆⬇ 按钮</span>
+          <span><b>互动</b> E / 右下角大按钮</span>
+          <span><b>气溶胶</b> R / ☁ 按钮</span>
+          <span><b>脱离宿主</b> F / 脱离按钮</span>
+          <span><b>进化</b> B / 顶部「进化」</span>
+          <span><b>存档</b> 每 4 秒自动写入本机 localStorage</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 结算弹窗 ===================== -->
+<div id="endModal" class="overlay hidden">
+  <div class="end-card glass-strong">
+    <div class="end-ico" id="endIco">💀</div>
+    <div class="end-kicker" id="endKicker">VIRUS TERMINATED</div>
+    <h2 id="endTitle">病毒失活</h2>
+    <p id="endSub"></p>
+    <div class="end-stats" id="endStats"></div>
+    <div class="end-actions">
+      <button id="btnLoadSave" class="btn btn-primary">读取自动存档</button>
+      <button id="btnContinueEndless" class="btn btn-primary hidden">继续无尽模式</button>
+      <button id="btnRestart" class="btn btn-ghost">重新开始</button>
+    </div>
+  </div>
+</div>
+
+<!-- 加载遮罩 -->
+<div id="loadingMask" class="loading-mask hidden"><div class="spinner"></div><span id="loadingText">正在生成无限世界…</span></div>
+
+<script src="vendor/three.min.js?v=1.0"></script>
+<script src="js/config.js?v=1.0"></script>
+<script src="js/world.js?v=1.0"></script>
+<script src="js/game.js?v=1.0"></script>
+</body>
+</html>

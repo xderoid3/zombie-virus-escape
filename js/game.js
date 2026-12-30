@@ -1,0 +1,1861 @@
+'use strict';
+/* =========================================================================
+ * 丧尸病毒：无限逃逸 — 玩法 / 输入 / UI / 存档 / 主循环
+ * ========================================================================= */
+const $ = (id) => document.getElementById(id);
+let dom = {};
+const keys = {};
+const input = { up: false, down: false, joyX: 0, joyY: 0, joySprint: false, joyId: null };
+const drag = { pointers: new Map(), lastX: 0, lastY: 0, pinchD: 0, pinchCam: 12.5 };
+let lastTime = 0, realT = 0, uiAccum = 0, saveAccum = 0, trailAccum = 0;
+let bannerTimeout = null;
+const toastLast = {};
+let memSave = null;
+let storageOK = true;
+let perfAccum = 0, perfFrames = 0;
+let saveAccumUnpaused = 0;
+
+/* =========================================================================
+ * DOM 缓存 / 启动
+ * ========================================================================= */
+function cacheDOM() {
+  const ids = ['hud', 'hpText', 'hpFill', 'dnaText', 'altText', 'coordText', 'saveLine', 'expFill', 'expText', 'obj1', 'obj2', 'obj3',
+    'escapeBtn', 'escapeBtnSub', 'infText', 'zomText', 'srcText', 'btnEvolve', 'evolveDot', 'btnHelp', 'toasts', 'banner', 'bannerTitle', 'bannerSub',
+    'envTag', 'guideText', 'actionText', 'btnAct', 'btnActMain', 'btnActSub', 'btnAerosol', 'btnDetach', 'btnUp', 'btnDown', 'joyBase', 'joyKnob', 'joyZone',
+    'fxHurt', 'screenStart', 'btnStart', 'btnStartLabel', 'btnContinue', 'savePreview', 'modeParasitic', 'modeFree', 'btnHelpStart',
+    'evolvePanel', 'upgradeList', 'evoDna', 'evoInf', 'evoCount', 'btnCloseEvolve', 'helpModal', 'btnCloseHelp',
+    'endModal', 'endIco', 'endKicker', 'endTitle', 'endSub', 'endStats', 'btnLoadSave', 'btnContinueEndless', 'btnRestart', 'loadingMask'];
+  dom = {};
+  ids.forEach(id => { dom[id] = $(id); });
+  dom.hudMode = $('hudMode');
+  dom.endCard = document.querySelector('#endModal .end-card');
+  dom.btnAirSmall = dom.btnAerosol ? dom.btnAerosol.querySelector('small') : null;
+  dom.hpHolder = dom.hpFill ? dom.hpFill.parentElement : null;
+  dom.expHolder = dom.expFill ? dom.expFill.parentElement : null;
+  dom.dnaChip = dom.dnaText ? dom.dnaText.closest('.chip') : null;
+}
+
+function boot() {
+  cacheDOM();
+  detectTouch();
+  initThree();
+  bindEvents();
+
+  // 吸引画面：用固定种子生成一座城市作为开始页背景
+  enterAttract();
+  refreshStartUI();
+  if (dom.loadingMask) dom.loadingMask.classList.add('hidden');
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+
+  window.__ZV__ = {
+    S, W, ENV, UI, UPGRADES, VERSION,
+    start: newGame, load: loadGame, save: saveGame, saveObj: makeSaveObject,
+    grant(n) { S.energy += n | 0; updateHUD(true); return S.energy; },
+    buy(id) { const ok = buyUpgrade(id); updateHUD(true); return ok; },
+    act: triggerAction, air: tryAerosol, escape: doEscape, detach: detachHost,
+    forceRub() { if (S.mode === 'parasitic' && S.sporeState === 'attached') { startRubEvent(); return true; } return false; },
+    sim: simStep, context: getContext,
+    teleport(x, y, z) {
+      S.player.x = x; S.player.z = z;
+      S.player.y = (y === undefined || y === null) ? Math.max(terrainHeight(x, z) + 2.6, 1.5) : y;
+      if (W.vel) { W.vel.x = W.vel.y = W.vel.z = 0; }
+      W.camSnap = true; W.camHit = 1;
+      refreshChunks(x, z, true); loadAreaNow(x, z, 2); processChunkQueue(30);
+    },
+    attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
+    attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
+    state() {
+      return {
+        screen: S.screen, mode: S.mode, spore: S.sporeState, inf: S.infectedTotal, zom: S.zombiesTotal, dna: S.energy,
+        hp: +S.activity.toFixed(1), alt: +S.player.y.toFixed(1), x: +S.player.x.toFixed(1), z: +S.player.z.toFixed(1),
+        exp: +S.exposure.toFixed(1), loaded: W.chunks.size, humans: W.humans.length, animals: W.animals.length,
+        sources: W.sources.length, towers: W.towers.length, drones: W.drones.length, up: Object.assign({}, S.evolutions),
+        escaped: S.hasEscaped, time: +S.time.toFixed(1), paused: S.paused, evolveOpen: UI.evolveOpen, endOpen: UI.endOpen,
+        rub: S.rubEvent ? +S.rubEvent.timer.toFixed(2) : null, attached: !!(W.attachHost && W.attachHost.alive)
+      };
+    }
+  };
+}
+
+function detectTouch() {
+  const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  UI.touch = !!isTouch;
+  if (UI.touch) document.body.classList.add('touch');
+  window.addEventListener('touchstart', function once() {
+    if (!document.body.classList.contains('touch')) { document.body.classList.add('touch'); UI.touch = true; }
+    window.removeEventListener('touchstart', once);
+  }, { passive: true });
+}
+
+/* =========================================================================
+ * 本地存档
+ * ========================================================================= */
+function storageProbe() {
+  try { const k = '__zv_probe__'; window.localStorage.setItem(k, '1'); window.localStorage.removeItem(k); return true; } catch (e) { return false; }
+}
+function readSave() {
+  let raw = null;
+  try { raw = window.localStorage.getItem(SAVE_KEY); } catch (e) { raw = null; }
+  if (!raw && memSave) raw = memSave;
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw);
+    if (!o || o.v !== 1 || (o.mode !== 'parasitic' && o.mode !== 'free') || typeof o.seed !== 'number' || !Array.isArray(o.player)) return null;
+    return o;
+  } catch (e) { return null; }
+}
+function makeSaveObject() {
+  const P = S.player;
+  return {
+    v: 1, savedAt: Date.now(), mode: S.mode, seed: S.seed | 0, time: +S.time.toFixed(1), dayTime: +S.dayTime.toFixed(4),
+    activity: +S.activity.toFixed(1), energy: S.energy | 0, exposure: +S.exposure.toFixed(1),
+    infectedTotal: S.infectedTotal | 0, zombiesTotal: S.zombiesTotal | 0, evolutions: Object.assign({}, S.evolutions),
+    sporeState: S.sporeState,
+    attachedPos: (S.mode === 'parasitic' && S.sporeState === 'attached' && W.attachHost) ? [+W.attachHost.x.toFixed(1), +W.attachHost.z.toFixed(1)] : null,
+    player: [+P.x.toFixed(2), +P.y.toFixed(2), +P.z.toFixed(2)],
+    camYaw: +S.camYaw.toFixed(3), camPitch: +S.camPitch.toFixed(3), camDist: +S.camDist.toFixed(2),
+    stats: S.stats, droneCooldown: +S.droneCooldown.toFixed(1), hasEscaped: !!S.hasEscaped, chunkMem: S.chunkMem
+  };
+}
+function saveGame() {
+  if (!S.mode || S.screen === 'dead' || S.screen === 'start') return false;
+  try {
+    const raw = JSON.stringify(makeSaveObject());
+    let ok = false;
+    if (storageOK) {
+      try { window.localStorage.setItem(SAVE_KEY, raw); ok = true; } catch (e) { storageOK = false; ok = false; }
+    }
+    if (!ok) memSave = raw;
+    S.savedAt = Date.now();
+    updateSaveLine();
+    return true;
+  } catch (e) {
+    console.warn('[ZV] save failed', e);
+    return false;
+  }
+}
+function updateSaveLine() {
+  if (!dom.saveLine) return;
+  if (!S.savedAt) { dom.saveLine.textContent = '💾 自动存档已开启'; return; }
+  const d = new Date(S.savedAt);
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0'), ss = String(d.getSeconds()).padStart(2, '0');
+  dom.saveLine.textContent = (storageOK ? '💾 已自动存档 ' : '💾 会话内存存档 ') + hh + ':' + mm + ':' + ss;
+}
+function refreshStartUI() {
+  const sv = readSave();
+  if (dom.modeParasitic) dom.modeParasitic.classList.toggle('selected', UI.selMode === 'parasitic');
+  if (dom.modeFree) dom.modeFree.classList.toggle('selected', UI.selMode === 'free');
+  if (dom.btnStartLabel) dom.btnStartLabel.textContent = '以「' + (UI.selMode === 'parasitic' ? '寄生型' : '自由型') + '」开始';
+  if (dom.btnContinue) dom.btnContinue.disabled = !sv;
+  if (dom.savePreview) {
+    if (sv) {
+      const d = new Date(sv.savedAt || Date.now());
+      const ds = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      let lv = 0; const n = sv.infectedTotal || 0;
+      lv = n >= 100 ? 5 : n >= 60 ? 4 : n >= 30 ? 3 : n >= 20 ? 2 : n >= 10 ? 1 : 0;
+      dom.savePreview.innerHTML = '💾 本地存档：<b>' + (sv.mode === 'parasitic' ? '寄生型' : '自由型') + '</b> · 累计感染 <b>' + n + '</b> 人 · 暴发 Lv.' + lv +
+        ' · 存活 ' + fmtTime(sv.time || 0) + (sv.hasEscaped ? ' · 已逃逸' : '') + ' <span style="opacity:.65">（' + ds + '）</span>';
+    } else {
+      dom.savePreview.innerHTML = storageOK
+        ? '还没有本地存档，开始后每 4 秒自动保存。'
+        : '<span class="warn">当前浏览器禁用了本地存储：存档只在本次会话内有效，建议用普通/无痕窗口重试。</span>';
+    }
+  }
+}
+
+/* =========================================================================
+ * 开始 / 读档 / 回到开始页
+ * ========================================================================= */
+function enterAttract() {
+  S.seed = ATTRACT_SEED; S.screen = 'start'; S.mode = null; S.paused = false; S.time = 0; S.dayTime = 0.37;
+  S.evolutions = {}; S.stats = makeStats(); S.chunkMem = {}; S.savedAt = 0;
+  S.infectedTotal = 0; S.zombiesTotal = 0; S.energy = 10; S.activity = 100; S.exposure = 0; S.exposureDelay = 0;
+  S.sporeState = 'seeking'; S.rubEvent = null; S.hasEscaped = false; S.droneCooldown = 0;
+  S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z };
+  S.camYaw = 0; S.camPitch = 0.34; S.camDist = 12.5;
+  W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
+  W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false;
+  resetWorldData();
+  loadAreaNow(S.player.x, S.player.z, 2);
+  refreshChunks(S.player.x, S.player.z, true);
+  processChunkQueue(8);
+  W.camHit = 1; W.camSnap = true;
+  S.seedId++;
+  setPlayerVisualColors('#ff4d8d', '#9dff3a');
+  UI.lastActionKey = ''; UI.lastGuide = '';
+}
+function releaseInputs() {
+  for (const k in keys) keys[k] = false;
+  input.up = false; input.down = false; input.joyX = 0; input.joyY = 0; input.joySprint = false; input.joyId = null;
+  if (dom.joyBase) dom.joyBase.classList.remove('active');
+  if (dom.joyKnob) dom.joyKnob.style.transform = 'translate(-50%,-50%)';
+  if (dom.btnUp) dom.btnUp.classList.remove('held');
+  if (dom.btnDown) dom.btnDown.classList.remove('held');
+  drag.pointers.clear();
+  const cv = $('game'); if (cv) cv.classList.remove('dragging');
+}
+function hideAllOverlays() {
+  UI.evolveOpen = false; UI.helpOpen = false; UI.endOpen = false;
+  if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
+  if (dom.helpModal) dom.helpModal.classList.add('hidden');
+  if (dom.endModal) dom.endModal.classList.add('hidden');
+  hideBanner();
+  if (dom.toasts) dom.toasts.innerHTML = '';
+}
+function resetStateForRun(mode, seed) {
+  S.mode = mode; S.seed = seed | 0; S.time = 0; S.dayTime = 0.36;
+  S.activity = 100; S.energy = 10; S.exposure = 0; S.exposureDelay = 0;
+  S.infectedTotal = 0; S.zombiesTotal = 0; S.evolutions = {};
+  S.sporeState = mode === 'parasitic' ? 'seeking' : 'invaded';
+  S.attachedPos = null; S.camYaw = 0; S.camPitch = 0.34; S.camDist = 12.5;
+  S.chunkMem = {}; S.stats = makeStats();
+  S.droneCooldown = 0; S.hasEscaped = false; S.savedAt = 0; S.dnaPity = 0;
+  S.actionCooldown = 0; S.airCooldown = 0; S.attachWait = 0; S.rubEvent = null; S.rubCount = 0; S.noDnaWarnAt = -99;
+  S.player = { x: SPAWN_X, y: Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5), z: SPAWN_Z }; S.seedId++;
+  W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
+  W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false; W.lastZombieToastAt = -99; W.lastBirdToastAt = -99; W.lastMoteToast = -99;
+  W.attachNextEvent = 2.5; W.lastWaitToast = -99; W.lastAirMiss = -99;
+}
+function showGameUI() {
+  if (dom.screenStart) dom.screenStart.classList.remove('active');
+  if (dom.hud) dom.hud.classList.remove('hidden');
+  UI.lastActionKey = ''; UI.lastGuide = '';
+}
+function newGame(mode) {
+  hideAllOverlays();
+  releaseInputs();
+  const seed = ((Math.floor(Math.random() * 0x7fffffff) ^ (Date.now() & 0x7fffffff)) | 0);
+  resetStateForRun(mode, seed);
+  resetWorldData();
+  loadAreaNow(S.player.x, S.player.z, 2);
+  refreshChunks(S.player.x, S.player.z, true);
+  processChunkQueue(8);
+  W.camSnap = true; W.camHit = 1;
+  S.screen = 'playing'; S.paused = false;
+  showGameUI();
+  refreshPlayerVisualState();
+  updateSaveLine();
+  uiAccum = 1; saveAccum = 0; trailAccum = 0; lastTime = performance.now();
+  // 开场特效与引导
+  spawnRing(S.player.x, Math.max(terrainHeight(S.player.x, S.player.z) + 0.4, 0.4), S.player.z, mode === 'parasitic' ? '#ff6b9a' : '#ffb24d', 7, 0.8);
+  burstSparks(S.player.x, S.player.y, S.player.z, mode === 'parasitic' ? '#ff8ab5' : '#ffb24d', 20, 4.5, 0.8, -0.3);
+  if (mode === 'parasitic') {
+    showBanner('🦠 寄生型 · 找到第一个宿主', '靠近蓝色人类按 E 蹭到手上（被触摸）→ 等宿主揉眼时再按 E 侵入', 'info', 4600);
+  } else {
+    showBanner('🌫️ 自由型 · 主动出击', '靠近蓝色人类按 E 接触感染；你更耐晒、夜间恢复更快', 'info', 4200);
+  }
+  saveGame();
+  refreshStartUI();
+  updateHUD(true);
+  if (dom.btnHelp) dom.btnHelp.blur();
+}
+function gotoStart() {
+  hideAllOverlays();
+  releaseInputs();
+  enterAttract();
+  S.screen = 'start'; S.paused = false; S.mode = null;
+  if (dom.hud) dom.hud.classList.add('hidden');
+  if (dom.screenStart) dom.screenStart.classList.add('active');
+  UI.selMode = UI.selMode || 'parasitic';
+  refreshStartUI();
+  lastTime = performance.now();
+}
+function loadGame() {
+  const sv = readSave();
+  if (!sv) { refreshStartUI(); return false; }
+  hideAllOverlays();
+  releaseInputs();
+  // 先恢复进化，再计算活性上限
+  S.evolutions = {};
+  if (sv.evolutions && typeof sv.evolutions === 'object') {
+    for (const id in UPGRADE_MAP) {
+      const lv = parseInt(sv.evolutions[id], 10);
+      if (lv > 0) S.evolutions[id] = clamp(lv, 0, UPGRADE_MAP[id].max);
+    }
+  }
+  S.mode = sv.mode; S.seed = sv.seed | 0; S.time = Math.max(0, +sv.time || 0);
+  S.dayTime = ((+sv.dayTime || 0.36) % 1 + 1) % 1;
+  S.activity = clamp(+sv.activity || 50, 1, maxActivity());
+  S.energy = Math.max(0, sv.energy | 0); S.exposure = clamp(+sv.exposure || 0, 0, 100); S.exposureDelay = 0;
+  S.infectedTotal = Math.max(0, sv.infectedTotal | 0); S.zombiesTotal = Math.max(0, sv.zombiesTotal | 0);
+  S.stats = makeStats();
+  if (sv.stats && typeof sv.stats === 'object') {
+    for (const k in S.stats) {
+      if (k === 'routes') { for (const r in S.stats.routes) if (sv.stats.routes && typeof sv.stats.routes[r] === 'number') S.stats.routes[r] = sv.stats.routes[r]; }
+      else if (typeof sv.stats[k] === 'number') S.stats[k] = sv.stats[k];
+      else if (k === 'escapedAt' && sv.stats[k] !== null && sv.stats[k] !== undefined) S.stats.escapedAt = +sv.stats[k];
+    }
+  }
+  S.chunkMem = (sv.chunkMem && typeof sv.chunkMem === 'object') ? sv.chunkMem : {};
+  S.hasEscaped = !!sv.hasEscaped;
+  S.droneCooldown = Math.max(0, +sv.droneCooldown || 0);
+  S.actionCooldown = 0; S.airCooldown = 0; S.attachWait = 0; S.rubEvent = null; S.rubCount = 0;
+  const px = +sv.player[0], py = +sv.player[1], pz = +sv.player[2];
+  S.player = { x: Number.isFinite(px) ? px : SPAWN_X, y: Number.isFinite(py) ? py : 6, z: Number.isFinite(pz) ? pz : SPAWN_Z };
+  if (S.player.y < Math.max(terrainHeight(S.player.x, S.player.z) + 0.8, 0.3)) S.player.y = Math.max(terrainHeight(S.player.x, S.player.z) + 2.4, 1.2);
+  S.camYaw = Number.isFinite(+sv.camYaw) ? +sv.camYaw : 0;
+  S.camPitch = clamp(Number.isFinite(+sv.camPitch) ? +sv.camPitch : 0.34, -0.72, 1.35);
+  S.camDist = clamp(Number.isFinite(+sv.camDist) ? +sv.camDist : 12.5, 6, 26);
+  S.savedAt = +sv.savedAt || Date.now();
+  S.seedId++;
+  W.vel = { x: 0, y: 0, z: 0 }; W.moving = false; W.sprintActive = false;
+  W.hurtFlash = 0; W.healFlash = 0; W.droneKill = false;
+  W.lastZombieToastAt = -99; W.lastBirdToastAt = -99; W.lastMoteToast = -99; W.lastWaitToast = -99; W.lastAirMiss = -99;
+  S.sporeState = sv.mode === 'parasitic' ? (sv.sporeState === 'attached' ? 'attached' : sv.sporeState === 'invaded' ? 'invaded' : 'seeking') : 'invaded';
+
+  resetWorldData();
+  loadAreaNow(S.player.x, S.player.z, 2);
+  refreshChunks(S.player.x, S.player.z, true);
+  processChunkQueue(8);
+  W.camSnap = true; W.camHit = 1;
+
+  // 恢复“附着宿主”状态：找存档位置附近最近的未感染者重新附身
+  if (sv.mode === 'parasitic' && S.sporeState === 'attached') {
+    let host = null;
+    const ap = Array.isArray(sv.attachedPos) ? sv.attachedPos : [S.player.x, S.player.z];
+    let best = 90;
+    for (const h of W.humans) {
+      if (h.state !== 'sus') continue;
+      const d = dist2D(h.x, h.z, +ap[0], +ap[1]);
+      if (d < best) { best = d; host = h; }
+    }
+    if (host) {
+      W.attachHost = host; host.attached = true; host.attachX = host.x; host.attachZ = host.z; host.tx = host.x; host.tz = host.z;
+      W.attachNextEvent = rand(2.0, 3.0) * rubIntervalMult();
+    } else {
+      S.sporeState = 'seeking';
+      S.player.y = Math.max(terrainHeight(S.player.x, S.player.z) + 2.2, 1.2);
+      W.attachHost = null;
+    }
+  }
+  S.screen = 'playing'; S.paused = false;
+  showGameUI();
+  refreshPlayerVisualState();
+  updateSaveLine();
+  uiAccum = 1; saveAccum = 0; trailAccum = 0; lastTime = performance.now();
+  refreshStartUI();
+  updateHUD(true);
+  toast('💾 已读取本地存档 · 继续扩散', 'gold');
+  if (S.hasEscaped) toast('🚀 已逃逸存档 · 当前为无尽模式', 'cyan');
+  return true;
+}
+
+/* =========================================================================
+ * 输入
+ * ========================================================================= */
+function bindEvents() {
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+  window.addEventListener('blur', releaseInputs);
+  window.addEventListener('pagehide', () => { if (S.screen === 'playing') saveGame(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && S.screen === 'playing' && !S.paused) saveGame(); });
+
+  // 画布：拖动视角 / 双指缩放
+  const cv = $('game');
+  cv.addEventListener('pointerdown', (e) => {
+    if (S.screen !== 'playing' || S.paused || UI.endOpen) return;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    drag.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (drag.pointers.size === 1) { drag.lastX = e.clientX; drag.lastY = e.clientY; cv.classList.add('dragging'); }
+    else if (drag.pointers.size === 2) {
+      const pts = Array.from(drag.pointers.values());
+      drag.pinchD = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      drag.pinchCam = S.camDist;
+      cv.classList.remove('dragging');
+    }
+  });
+  cv.addEventListener('pointermove', (e) => {
+    const p = drag.pointers.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX; p.y = e.clientY;
+    if (drag.pointers.size === 1) {
+      const dx = e.clientX - drag.lastX, dy = e.clientY - drag.lastY;
+      drag.lastX = e.clientX; drag.lastY = e.clientY;
+      S.camYaw -= dx * 0.0042;
+      S.camPitch = clamp(S.camPitch + dy * 0.0036, -0.72, 1.35);
+    } else if (drag.pointers.size === 2 && drag.pinchD > 0) {
+      const pts = Array.from(drag.pointers.values());
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (d > 12) S.camDist = clamp(drag.pinchCam * drag.pinchD / d, 6, 26);
+    }
+  });
+  const endPtr = (e) => {
+    if (!drag.pointers.has(e.pointerId)) return;
+    drag.pointers.delete(e.pointerId);
+    if (drag.pointers.size === 0) { cv.classList.remove('dragging'); drag.pinchD = 0; }
+    else if (drag.pointers.size === 1) {
+      const p = Array.from(drag.pointers.values())[0];
+      drag.lastX = p.x; drag.lastY = p.y; drag.pinchD = 0; cv.classList.add('dragging');
+    }
+  };
+  cv.addEventListener('pointerup', endPtr);
+  cv.addEventListener('pointercancel', endPtr);
+  cv.addEventListener('lostpointercapture', endPtr);
+  cv.addEventListener('wheel', (e) => {
+    if (S.screen !== 'playing' || S.paused) return;
+    e.preventDefault();
+    S.camDist = clamp(S.camDist + e.deltaY * 0.012, 6, 26);
+  }, { passive: false });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // 摇杆
+  const jb = dom.joyBase;
+  if (jb) {
+    jb.addEventListener('pointerdown', (e) => {
+      if (S.screen !== 'playing' || S.paused) return;
+      e.preventDefault();
+      input.joyId = e.pointerId;
+      try { jb.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      jb.classList.add('active');
+      joyUpdate(e);
+    });
+    jb.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== input.joyId) return;
+      e.preventDefault();
+      joyUpdate(e);
+    });
+    const jEnd = (e) => {
+      if (e.pointerId !== input.joyId) return;
+      input.joyId = null; input.joyX = 0; input.joyY = 0; input.joySprint = false;
+      jb.classList.remove('active');
+      if (dom.joyKnob) dom.joyKnob.style.transform = 'translate(-50%,-50%)';
+    };
+    jb.addEventListener('pointerup', jEnd);
+    jb.addEventListener('pointercancel', jEnd);
+    jb.addEventListener('lostpointercapture', jEnd);
+  }
+  bindHold(dom.btnUp, (v) => { input.up = v; });
+  bindHold(dom.btnDown, (v) => { input.down = v; });
+
+  // 触屏按钮 / HUD 按钮
+  const clickBlur = (el, fn) => {
+    if (!el) return;
+    el.addEventListener('click', (e) => { fn(e); if (el.blur) el.blur(); });
+  };
+  clickBlur(dom.btnAct, () => triggerAction());
+  clickBlur(dom.btnAerosol, () => tryAerosol());
+  clickBlur(dom.btnDetach, () => detachHost());
+  clickBlur(dom.btnEvolve, () => toggleEvolve());
+  clickBlur(dom.btnHelp, () => openHelp());
+  clickBlur(dom.btnCloseEvolve, () => closeEvolve());
+  clickBlur(dom.btnCloseHelp, () => closeHelp());
+  clickBlur(dom.escapeBtn, () => doEscape());
+  clickBlur(dom.btnHelpStart, () => openHelp());
+  clickBlur(dom.btnStart, () => newGame(UI.selMode));
+  clickBlur(dom.btnContinue, () => { if (!dom.btnContinue.disabled) loadGame(); });
+  clickBlur(dom.btnLoadSave, () => { closeEnd(); if (!loadGame()) { toast('没有可读取的存档', 'warn'); gotoStart(); } });
+  clickBlur(dom.btnContinueEndless, () => continueEndless());
+  clickBlur(dom.btnRestart, () => { closeEnd(); gotoStart(); });
+
+  [dom.modeParasitic, dom.modeFree].forEach(card => {
+    if (!card) return;
+    card.addEventListener('click', () => {
+      UI.selMode = card.dataset.mode === 'free' ? 'free' : 'parasitic';
+      refreshStartUI();
+    });
+  });
+
+  // 进化面板：事件委托
+  if (dom.upgradeList) {
+    dom.upgradeList.addEventListener('click', (e) => {
+      const btn = e.target.closest ? e.target.closest('[data-buy]') : null;
+      if (!btn || btn.disabled) return;
+      buyUpgrade(btn.dataset.buy);
+    });
+  }
+  // 点击弹层背景关闭（仅进化/帮助）
+  if (dom.evolvePanel) dom.evolvePanel.addEventListener('click', (e) => { if (e.target === dom.evolvePanel) closeEvolve(); });
+  if (dom.helpModal) dom.helpModal.addEventListener('click', (e) => { if (e.target === dom.helpModal) closeHelp(); });
+}
+function joyUpdate(e) {
+  const jb = dom.joyBase;
+  const r = jb.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let dx = e.clientX - cx, dy = e.clientY - cy;
+  const max = r.width * 0.33, d = Math.hypot(dx, dy);
+  if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+  input.joyX = dx / max; input.joyY = -dy / max;
+  input.joySprint = Math.hypot(input.joyX, input.joyY) > 0.9;
+  if (dom.joyKnob) dom.joyKnob.style.transform = 'translate(calc(-50% + ' + dx.toFixed(1) + 'px), calc(-50% + ' + dy.toFixed(1) + 'px))';
+}
+function bindHold(el, cb) {
+  if (!el) return;
+  let pid = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (S.screen !== 'playing' || S.paused) return;
+    e.preventDefault();
+    pid = e.pointerId;
+    try { el.setPointerCapture(pid); } catch (err) { /* ignore */ }
+    el.classList.add('held'); cb(true);
+  });
+  const end = (e) => {
+    if (pid === null || e.pointerId !== pid) return;
+    pid = null; el.classList.remove('held'); cb(false);
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
+}
+function onKeyDown(e) {
+  const c = e.code;
+  if (c === 'Space' || c === 'ArrowUp' || c === 'ArrowDown' || c === 'ArrowLeft' || c === 'ArrowRight' || c === 'Tab') e.preventDefault();
+  if (e.repeat) { keys[c] = true; return; }
+  keys[c] = true;
+  if (c === 'Escape') {
+    if (UI.helpOpen) { closeHelp(); return; }
+    if (UI.evolveOpen) { closeEvolve(); return; }
+    return;
+  }
+  if (c === 'Tab' || c === 'KeyB') {
+    if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleEvolve();
+    return;
+  }
+  if (S.screen !== 'playing' || S.paused || UI.endOpen) return;
+  if (c === 'KeyE') triggerAction();
+  else if (c === 'KeyR') tryAerosol();
+  else if (c === 'KeyF') detachHost();
+}
+
+/* =========================================================================
+ * 游戏流程：新开、结束
+ * ========================================================================= */
+function refreshPlayerVisualState() {
+  if (S.mode === 'parasitic' && S.sporeState !== 'invaded') setPlayerVisualColors('#ff4d8d', '#ffc0d2');
+  else if (S.mode === 'free') setPlayerVisualColors('#ff8f3d', '#b9ff5c');
+  else setPlayerVisualColors('#9dff3a', '#ff4d8d');
+}
+function continueEndless() {
+  closeEnd();
+  if (S.screen === 'victory' || S.screen === 'dead') S.screen = 'playing';
+  S.paused = false;
+  lastTime = performance.now();
+  toast('♾ 无尽模式：继续扩散，把病毒带向整片无限世界', 'gold');
+  saveGame();
+}
+function closeEnd() {
+  UI.endOpen = false;
+  if (dom.endModal) dom.endModal.classList.add('hidden');
+}
+function die(reason) {
+  if (S.screen !== 'playing') return;
+  S.activity = 0; S.screen = 'dead'; S.rubEvent = null;
+  if (W.attachHost) { W.attachHost.attached = false; W.attachHost = null; }
+  releaseInputs();
+  const sv = readSave();
+  if (dom.btnLoadSave) dom.btnLoadSave.classList.toggle('hidden', !sv);
+  dom.btnContinueEndless.classList.add('hidden');
+  dom.endCard.classList.remove('victory'); dom.endCard.classList.add('death');
+  dom.endIco.textContent = '💀';
+  dom.endKicker.textContent = 'VIRUS TERMINATED';
+  dom.endTitle.textContent = '病毒失活';
+  dom.endSub.textContent = '你在 ' + fmtTime(S.time) + ' 的传播后失活了：' + reason + '。读取自动存档可回到几秒前继续（不会保存死亡状态）。';
+  dom.endStats.innerHTML = buildEndStats(false);
+  UI.endOpen = true;
+  dom.endModal.classList.remove('hidden');
+  hideBanner();
+}
+function doEscape() {
+  if (S.screen !== 'playing') return;
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') { toast('先脱离宿主（F）再冲上高空逃逸', 'warn'); return; }
+  if (S.infectedTotal < ESC_INF || S.player.y < ESC_ALT) return;
+  const P = S.player;
+  burstSparks(P.x, P.y, P.z, '#ffe36a', 44, 10, 1.3, -0.4);
+  burstSparks(P.x, P.y, P.z, '#9dff3a', 44, 7.5, 1.4, -0.3);
+  spawnRing(P.x, Math.max(P.y - 1.2, 0.4), P.z, '#ffe36a', 42, 1.5);
+  spawnRing(P.x, Math.max(P.y - 1.2, 0.4), P.z, '#9dff3a', 26, 1.1);
+  const first = !S.hasEscaped;
+  S.hasEscaped = true;
+  if (S.stats.escapedAt === null || S.stats.escapedAt === undefined) S.stats.escapedAt = S.time;
+  S.activity = maxActivity();
+  S.screen = 'victory'; S.paused = false;
+  releaseInputs();
+  saveGame();
+  dom.btnLoadSave.classList.add('hidden');
+  dom.btnContinueEndless.classList.remove('hidden');
+  dom.endCard.classList.remove('death'); dom.endCard.classList.add('victory');
+  dom.endIco.textContent = '🚀';
+  dom.endKicker.textContent = first ? 'OUTBREAK ESCAPED' : 'INFINITE OUTBREAK';
+  dom.endTitle.textContent = first ? '破界逃逸成功！' : '再次冲破封锁线！';
+  dom.endSub.textContent = first
+    ? '你冲上 ' + Math.round(P.y) + 'm 高空，带着累计 ' + S.infectedTotal + ' 名感染者的基因库冲破封锁线。这枚丧尸病毒，从此属于无限世界。'
+    : '无尽模式仍在继续：封锁线拦不住你，整片无限世界都是你的疫区。';
+  dom.endStats.innerHTML = buildEndStats(true);
+  UI.endOpen = true;
+  dom.endModal.classList.remove('hidden');
+  hideBanner();
+}
+function buildEndStats(victory) {
+  const box = (v, l) => '<div class="estat"><b>' + v + '</b><span>' + l + '</span></div>';
+  const routes = S.stats.routes;
+  let html = '';
+  if (victory) {
+    html += box(fmtTime(S.time), '通关用时') + box(S.infectedTotal, '累计感染') + box(S.zombiesTotal, '累计丧尸');
+    html += box(Math.round(S.stats.maxAlt) + 'm', '最高高度') + box('Lv.' + outbreakLevel(), '暴发等级') + box(totalUpgradeLevels() + '/' + UPGRADES.reduce((a, u) => a + u.max, 0), '已进化等级');
+    html += box(S.stats.waters, '污染水源') + box(S.stats.towers, '入侵信号塔') + box(S.stats.animalsInfected, '感染动物');
+  } else {
+    html += box(fmtTime(S.time), '存活时间') + box(S.infectedTotal, '累计感染') + box(S.zombiesTotal, '累计丧尸');
+    html += box(Math.round(S.stats.maxAlt) + 'm', '最高高度') + box('Lv.' + outbreakLevel(), '暴发等级') + box(totalUpgradeLevels(), '已进化等级');
+    html += box(S.stats.waters, '污染水源') + box(S.stats.towers, '入侵信号塔') + box(S.stats.animalsInfected, '感染动物');
+  }
+  let routeHtml = '';
+  if (victory) {
+    routeHtml = '<div class="end-route">传播贡献：接触 ' + routes.contact + ' · 空气 ' + routes.airborne + ' · 水源 ' + routes.water +
+      ' · 动物 ' + routes.animal + ' · 网络 ' + routes.network + ' · 尸群 ' + routes.secondary + '</div>';
+  }
+  return html + routeHtml;
+}
+
+/* =========================================================================
+ * 互动上下文 / 行动
+ * ========================================================================= */
+function animalName(t) { return t === 'bird' ? '飞鸟' : t === 'dog' ? '野狗' : '老鼠'; }
+function findNearestHuman(range, state) {
+  const P = S.player; let best = null, bd = range;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (h.state !== state) continue;
+    const dx = P.x - h.x, dy = P.y - (h.y + 1.05), dz = P.z - h.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < bd) { bd = d; best = h; }
+  }
+  return best ? { h: best, d: bd } : null;
+}
+function nearestSusHuman(x, z, range, maxDy) {
+  let best = null, bd = range * range;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (h.state !== 'sus') continue;
+    const dx = h.x - x, dz = h.z - z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bd) { bd = d2; best = h; }
+  }
+  return best;
+}
+function findNearestAnimal(range) {
+  const P = S.player; let best = null, bd = range;
+  for (let i = 0; i < W.animals.length; i++) {
+    const a = W.animals[i];
+    if (a.infected) continue;
+    const dx = P.x - a.x, dy = P.y - (a.y + 0.4), dz = P.z - a.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < bd) { bd = d; best = a; }
+  }
+  return best ? { a: best, d: bd } : null;
+}
+function findNearestSource(range) {
+  const P = S.player; let best = null, bd = range;
+  for (let i = 0; i < W.sources.length; i++) {
+    const s = W.sources[i];
+    if (s.infected) continue;
+    const dx = P.x - s.x, dz = P.z - s.z, dy = P.y - s.y;
+    if (Math.abs(dy) > 7) continue;
+    const d = Math.sqrt(dx * dx + dz * dz + dy * dy * 0.12);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best ? { s: best, d: bd } : null;
+}
+function findNearestTower(range) {
+  const P = S.player; let best = null, bd = range;
+  for (let i = 0; i < W.towers.length; i++) {
+    const t = W.towers[i];
+    if (t.infected) continue;
+    const dx = P.x - t.x, dz = P.z - t.z, dy = P.y - (t.y + 7);
+    if (Math.abs(P.y - t.y) > 18) continue;
+    const d = Math.sqrt(dx * dx + dz * dz + Math.max(0, Math.abs(dy) - 6) * 0.25);
+    if (d < bd) { bd = d; best = t; }
+  }
+  return best ? { t: best, d: bd } : null;
+}
+
+function getContext() {
+  const ctx = { type: 'none', label: '互动', prompt: '靠近目标互动', btn: '互动', subBtn: '靠近目标', enabled: false, urgent: false, target: null };
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') {
+    if (S.rubEvent && S.rubEvent.active) {
+      ctx.type = 'invade'; ctx.urgent = true; ctx.enabled = true;
+      ctx.label = '趁揉眼侵入！';
+      ctx.prompt = '趁现在侵入！（剩余 ' + S.rubEvent.timer.toFixed(1) + 's）';
+      ctx.btn = '侵入！'; ctx.subBtn = '剩余 ' + S.rubEvent.timer.toFixed(1) + 's';
+    } else {
+      ctx.type = 'wait'; ctx.label = '等待时机';
+      ctx.prompt = '等待宿主揉眼睛 / 摸口鼻 / 抓挠…';
+      ctx.btn = '等待'; ctx.subBtn = '等宿主揉眼';
+    }
+    return ctx;
+  }
+  if (S.mode === 'parasitic' && S.sporeState === 'seeking') {
+    const r = findNearestHuman(2.9, 'sus');
+    if (r) {
+      ctx.type = 'attach'; ctx.target = r.h; ctx.enabled = true;
+      ctx.label = '蹭到手上（被触摸）'; ctx.prompt = '按 E 蹭到人类手上，被触摸后附着';
+      ctx.btn = '附着'; ctx.subBtn = '被触摸';
+    } else {
+      ctx.type = 'attach'; ctx.label = '蹭到手上'; ctx.prompt = '靠近蓝色人类，按 E 蹭到手上';
+      ctx.btn = '附着'; ctx.subBtn = '靠近人类';
+    }
+    return ctx;
+  }
+  // 正常传播
+  const hr = findNearestHuman(touchRange(), 'sus');
+  if (hr) {
+    const cost = touchCost(), can = S.energy >= cost;
+    ctx.type = 'touch'; ctx.target = hr.h; ctx.enabled = can;
+    ctx.label = can ? '接触感染人类' : 'DNA 不足';
+    ctx.prompt = (can ? '按 E 接触感染人类（' + cost + ' DNA）' : '感染需要 ' + cost + ' DNA') + ' · ' + hr.d.toFixed(1) + 'm';
+    ctx.btn = '感染'; ctx.subBtn = can ? ('耗 ' + cost + ' DNA') : 'DNA 不足';
+    return ctx;
+  }
+  if (up('animal') > 0) {
+    const ar = findNearestAnimal(3.6);
+    if (ar) {
+      const can = S.energy >= 6;
+      ctx.type = 'animal'; ctx.target = ar.a; ctx.enabled = can;
+      ctx.label = can ? ('感染动物 · ' + animalName(ar.a.type)) : 'DNA 不足';
+      ctx.prompt = can ? ('按 E 感染' + animalName(ar.a.type) + '（6 DNA） · ' + ar.d.toFixed(1) + 'm') : '感染动物需要 6 DNA';
+      ctx.btn = '感染动物'; ctx.subBtn = can ? '耗 6 DNA' : 'DNA 不足';
+      return ctx;
+    }
+  }
+  if (up('water') > 0) {
+    const wr = findNearestSource(4.0);
+    if (wr) {
+      const can = S.energy >= 8, nm = wr.s.type === 'fountain' ? '喷泉' : '湖泊';
+      ctx.type = 'water'; ctx.target = wr.s; ctx.enabled = can;
+      ctx.label = can ? ('污染' + nm) : 'DNA 不足';
+      ctx.prompt = can ? ('按 E 污染' + nm + '（8 DNA） · ' + wr.d.toFixed(1) + 'm') : ('污染' + nm + '需要 8 DNA');
+      ctx.btn = '污染' + nm; ctx.subBtn = can ? '耗 8 DNA' : 'DNA 不足';
+      return ctx;
+    }
+  }
+  if (up('net') > 0) {
+    const tr = findNearestTower(5.4);
+    if (tr) {
+      const can = S.energy >= 12;
+      ctx.type = 'tower'; ctx.target = tr.t; ctx.enabled = can;
+      ctx.label = can ? '入侵信号塔' : 'DNA 不足';
+      ctx.prompt = can ? ('按 E 入侵信号塔（12 DNA） · ' + tr.d.toFixed(1) + 'm') : '入侵信号塔需要 12 DNA';
+      ctx.btn = '入侵信号塔'; ctx.subBtn = can ? '耗 12 DNA' : 'DNA 不足';
+      return ctx;
+    }
+  }
+  if (up('air') > 0) {
+    const cost = airCost(), cd = S.airCooldown;
+    ctx.type = 'aerosol';
+    if (cd > 0) {
+      ctx.label = '气溶胶冷却中'; ctx.prompt = '气溶胶冷却中（' + cd.toFixed(1) + 's）';
+      ctx.btn = '气溶胶'; ctx.subBtn = cd.toFixed(1) + 's'; return ctx;
+    }
+    const can = S.energy >= cost;
+    ctx.enabled = can;
+    ctx.label = can ? '释放气溶胶' : 'DNA 不足';
+    ctx.prompt = can ? ('按 R 或 E 释放气溶胶（' + cost + ' DNA · 半径 ' + airRadius() + 'm）') : ('气溶胶需要 ' + cost + ' DNA');
+    ctx.btn = '气溶胶'; ctx.subBtn = can ? ('耗 ' + cost + ' DNA') : 'DNA 不足';
+    return ctx;
+  }
+  ctx.prompt = '靠近蓝色人类按 E 接触感染';
+  return ctx;
+}
+
+function buildGuide(ctx) {
+  if (S.mode === 'parasitic' && S.sporeState === 'seeking') return '🧬 靠近蓝色人类按 E 蹭到手上（被触摸附着）→ 等宿主揉眼时再按 E 侵入';
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') {
+    if (S.rubEvent && S.rubEvent.active) return '👁 宿主' + S.rubEvent.type + '！马上按 E 或右下角大按钮侵入！';
+    return '🕸 已附着在宿主手上：活性不会流失，耐心等他揉眼睛 / 摸口鼻（按 F 可脱离）';
+  }
+  if (S.player.y >= ESC_ALT && S.infectedTotal >= ESC_INF) return '🚀 条件达成！点击上方「破界逃逸」冲破封锁线';
+  if (S.infectedTotal >= ESC_INF) return '🚀 感染人数已达标！按住空格 / ⬆ 冲到 120m 高空，再点「破界逃逸」';
+  if (totalUpgradeLevels() === 0) {
+    if (S.mode === 'free' && S.infectedTotal === 0) return '🌫 靠近蓝色人类按 E 接触感染；赚到 DNA 后按 B 打开「进化」';
+    return '🦠 接触感染人类赚 DNA，按 B 打开「进化」解锁水源 / 空气 / 动物 / 网络传播';
+  }
+  const tips = [];
+  if (up('water') > 0 && !W.sources.some(s => s.infected)) tips.push('💧 靠近青色光点的喷泉/湖泊按 E 污染水源');
+  if (up('air') > 0) tips.push('☁ 按 R 释放气溶胶范围感染');
+  if (up('animal') > 0 && !W.animals.some(a => a.infected)) tips.push('🐦 靠近飞鸟/老鼠/狗按 E 感染动物');
+  if (up('net') > 0 && !W.towers.some(t => t.infected)) tips.push('📡 靠近信号塔按 E 入侵');
+  if (!tips.length) tips.push('🧟 让丧尸和疫源继续扩散，累计感染 30 人后升空 120m 逃逸');
+  return tips.slice(0, 2).join(' · ');
+}
+
+function triggerAction() {
+  if (S.screen !== 'playing' || S.paused) return;
+  if (S.actionCooldown > 0) return;
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') {
+    if (S.rubEvent && S.rubEvent.active) invadeHost(false);
+    else if (S.time - W.lastWaitToast > 1.8) { W.lastWaitToast = S.time; toast('还没到时机——盯紧宿主，等他揉眼睛再按 E', ''); }
+    return;
+  }
+  const ctx = getContext();
+  if (!ctx.enabled || ctx.type === 'wait' || ctx.type === 'none') {
+    if (ctx.type !== 'none' && ctx.type !== 'attach' && ctx.type !== 'wait' && S.time - S.noDnaWarnAt > 1.6) {
+      S.noDnaWarnAt = S.time; toast('DNA 不足：感染人类或吃绿色生物质来赚 DNA', 'warn');
+    }
+    return;
+  }
+  switch (ctx.type) {
+    case 'attach':
+      attachHost(ctx.target); break;
+    case 'touch': {
+      const h = ctx.target; if (!h || h.state !== 'sus') return;
+      const cost = touchCost(); if (S.energy < cost) return;
+      S.energy -= cost; S.actionCooldown = 0.35;
+      if (exposeHuman(h, 'contact')) {
+        addExposure(5.5);
+        burstSparks(h.x, h.y + 1.2, h.z, '#ffb15c', 10, 2.8, 0.55, 0);
+        spawnRing(h.x, h.y + 0.7, h.z, '#b9ff5c', 3.6, 0.55);
+      }
+      break;
+    }
+    case 'animal': {
+      const a = ctx.target; if (!a || a.infected) return;
+      if (S.energy < 6) return;
+      S.energy -= 6; S.actionCooldown = 0.6;
+      infectAnimal(a, false);
+      break;
+    }
+    case 'water': {
+      const s = ctx.target; if (!s || s.infected) return;
+      if (S.energy < 8) return;
+      S.energy -= 8; S.actionCooldown = 0.8;
+      infectSource(s);
+      saveGame();
+      break;
+    }
+    case 'tower': {
+      const t = ctx.target; if (!t || t.infected) return;
+      if (S.energy < 12) return;
+      S.energy -= 12; S.actionCooldown = 0.8;
+      infectTower(t);
+      saveGame();
+      break;
+    }
+    case 'aerosol':
+      tryAerosol(); break;
+  }
+  updateHUD(true);
+}
+
+function attachHost(h) {
+  if (!h || !h.alive || h.state !== 'sus' || h.attached) return false;
+  S.sporeState = 'attached'; W.attachHost = h; h.attached = true;
+  h.attachX = h.x; h.attachZ = h.z; h.tx = h.x; h.tz = h.z; h.wanderTimer = 1.0;
+  S.rubEvent = null; S.attachWait = 0; S.rubCount = 0;
+  W.attachNextEvent = rand(2.2, 3.2) * rubIntervalMult();
+  W.vel.x = W.vel.y = W.vel.z = 0; W.moving = false;
+  refreshPlayerVisualState();
+  spawnRing(h.x, h.y + 1.1, h.z, '#ff4d8d', 4.6, 0.8);
+  burstSparks(h.x, h.y + 1.2, h.z, '#ff8ab5', 14, 3.5, 0.65, 0);
+  toast('🖐 已附着到人类手上！等他揉眼/摸脸，再按 E 侵入', 'gold');
+  saveGame();
+  return true;
+}
+function startRubEvent() {
+  const types = ['揉了揉眼睛', '抠了抠鼻子', '抹了把嘴', '抓了抓脸颊', '揉了揉太阳穴'];
+  S.rubEvent = { active: true, type: pick(types), timer: rubWindow(), duration: rubWindow(), tick: 0 };
+  S.rubCount++;
+  toast('👁 宿主' + S.rubEvent.type + '！快按 E 侵入！', 'gold');
+  const h = W.attachHost;
+  if (h) spawnRing(h.x, h.y + 1.35, h.z, '#ffd84a', 3.4, S.rubEvent.duration);
+}
+function invadeHost(auto) {
+  const h = W.attachHost;
+  let latency = 2.4 * (up('eye') >= 2 ? 0.6 : 1);
+  if (h) {
+    h.attached = false;
+    if (h.state === 'sus') exposeHuman(h, 'host', { latency: latency });
+    S.player.x = h.x + rand(-1.3, 1.3); S.player.z = h.z + rand(-1.3, 1.3);
+    S.player.y = Math.max(h.y + 2.0, terrainHeight(S.player.x, S.player.z) + 1.3, 1.2);
+    burstSparks(h.x, h.y + 1.3, h.z, '#ff4d8d', 22, 5, 0.7, 0);
+    burstSparks(h.x, h.y + 1.3, h.z, '#9dff3a', 20, 4.2, 0.8, 0);
+    spawnRing(h.x, h.y + 1.0, h.z, '#9dff3a', 6.5, 0.9);
+  } else {
+    S.player.y += 1.2;
+  }
+  W.attachHost = null; S.sporeState = 'invaded'; S.rubEvent = null; S.attachWait = 0;
+  S.energy += 2; S.stats.dnaEarned += 2; S.activity = Math.min(maxActivity(), S.activity + 6);
+  addExposure(5);
+  refreshPlayerVisualState();
+  pulseEnergy();
+  if (!auto) showBanner('🧬 侵入成功！', '0 号宿主正在转化为丧尸 · 现在去感染更多人、打开「进化」', 'info', 3400);
+  else showBanner('🧬 趁乱侵入成功！', '宿主被咬时你顺势钻了进去', 'info', 2400);
+  W.camSnap = true;
+  saveGame();
+}
+function detachHost() {
+  if (!(S.mode === 'parasitic' && S.sporeState === 'attached')) return;
+  const h = W.attachHost;
+  if (h) {
+    h.attached = false;
+    S.player.x = h.x + rand(-1.0, 1.0); S.player.z = h.z + rand(-1.0, 1.0);
+    S.player.y = Math.max(h.y + 2.1, terrainHeight(S.player.x, S.player.z) + 1.3, 1.2);
+  }
+  W.attachHost = null; S.sporeState = 'seeking'; S.rubEvent = null; S.attachWait = 0;
+  refreshPlayerVisualState(); W.camSnap = true;
+  toast('🚪 已脱离宿主，回到游离孢子状态', 'warn');
+}
+function updateAttachment(dt) {
+  if (!(S.mode === 'parasitic' && S.sporeState === 'attached')) return;
+  const h = W.attachHost;
+  if (!h || !h.alive) {
+    W.attachHost = null; S.sporeState = 'seeking'; S.rubEvent = null; refreshPlayerVisualState();
+    toast('宿主消失了…重新找目标附着', 'warn'); return;
+  }
+  if (h.state !== 'sus') { invadeHost(true); return; }
+  S.attachWait += dt;
+  if (!S.rubEvent) {
+    if (S.attachWait >= W.attachNextEvent) startRubEvent();
+  } else {
+    S.rubEvent.timer -= dt;
+    if (S.rubEvent.timer <= 0) {
+      S.rubEvent = null; S.attachWait = 0; W.attachNextEvent = rand(2.4, 3.6) * rubIntervalMult();
+      toast('😵 错过了时机…等他下一次摸脸', 'warn');
+    }
+  }
+  // 病毒挂在宿主的手上（跟随宿主移动）
+  const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw), rx = Math.cos(h.yaw), rz = -Math.sin(h.yaw);
+  const bob = Math.abs(Math.sin(h.phase)) * 0.05;
+  S.player.x = h.x + rx * 0.38 + fx * 0.24;
+  S.player.z = h.z + rz * 0.38 + fz * 0.24;
+  S.player.y = h.y + 1.12 + bob + Math.sin(S.time * 6) * 0.03;
+  W.vel.x = W.vel.y = W.vel.z = 0; W.moving = false;
+}
+
+/* ---------------- 暴露 / 感染 / 转化 ---------------- */
+function addExposure(base) {
+  if (base <= 0) return;
+  const mult = [1, 0.65, 0.4][Math.min(2, up('stealth'))];
+  const nm = ENV.night ? 0.55 : 1.0;
+  S.exposure = clamp(S.exposure + base * mult * nm, 0, 100);
+  S.exposureDelay = 1.6;
+}
+function registerInfected(route, bonus) {
+  const prev = S.infectedTotal;
+  S.infectedTotal++;
+  const r = (S.stats.routes[route] !== undefined) ? route : 'secondary';
+  S.stats.routes[r]++;
+  const gain = 1 + (bonus || 0);
+  S.energy += gain; S.stats.dnaEarned += gain;
+  pulseEnergy();
+  checkMilestones(prev, S.infectedTotal);
+}
+function checkMilestones(prev, now) {
+  const marks = [10, 20, 30, 60, 100, 200];
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i];
+    if (prev < m && now >= m) {
+      const bonus = m <= 30 ? 3 : 6;
+      S.energy += bonus; S.stats.dnaEarned += bonus;
+      if (m === 30) {
+        toast('🔥 累计感染 30 人！暴发 Lv.3 · 逃逸条件 1/2 达成（+3 DNA）', 'gold');
+        showBanner('🚀 感染人数达标！', '冲上 120m 高空，然后点击「破界逃逸」', 'info', 3800);
+      } else if (m === 20) {
+        toast('⚠ 累计感染 20 人 · 暴发 Lv.2！小心更多消杀无人机（+3 DNA）', 'gold');
+      } else if (m === 10) {
+        toast('🦠 累计感染 10 人 · 暴发 Lv.1！奖励 +3 DNA', 'gold');
+      } else {
+        toast('☣ 累计感染 ' + m + ' 人 · 暴发 Lv.' + outbreakLevel() + ' · 奖励 +' + bonus + ' DNA', 'gold');
+      }
+    }
+  }
+}
+function exposeHuman(h, route, opts) {
+  if (!h || !h.alive || h.state !== 'sus') return false;
+  opts = opts || {};
+  h.state = 'exp';
+  const baseLat = opts.latency !== undefined ? opts.latency : (route === 'water' ? 9.5 : route === 'network' ? 8.0 : route === 'animal' ? 7.0 : 6.5 * latencyMult());
+  h.timer = opts.latency !== undefined ? baseLat : baseLat * rand(0.85, 1.15);
+  h.target = null;
+  const mem = h.chunk && h.chunk.mem;
+  if (mem) {
+    mem.exposed++;
+    if (mem.exposed + mem.zombies > mem.humansTotal) mem.exposed = Math.max(0, mem.humansTotal - mem.zombies);
+  }
+  const sr = route === 'host' ? 'contact' : route;
+  registerInfected(sr, opts.bonus || 0);
+  // 近处给反馈特效
+  const pd = Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z);
+  if (pd < 80) {
+    const col = route === 'water' ? '#55e6ff' : route === 'network' ? '#77d8ff' : route === 'animal' ? '#ff9a5c' : route === 'airborne' ? '#b9ff5c' : '#ff8a5c';
+    spawnRing(h.x, h.y + 0.65, h.z, col, 3.0, 0.55);
+    burstSparks(h.x, h.y + 1.2, h.z, '#ffb15c', 5, 2.0, 0.5, 0);
+  }
+  return true;
+}
+function turnZombie(h) {
+  h.state = 'zombie'; h.timer = 0; h.target = null; h.retarget = rand(0, 0.4); h.cooldown = 0.4; h.tx = h.x; h.tz = h.z; h.wanderTimer = rand(0.2, 1.0);
+  const mem = h.chunk && h.chunk.mem;
+  if (mem) {
+    mem.exposed = Math.max(0, mem.exposed - 1);
+    mem.zombies = Math.min(mem.humansTotal, mem.zombies + 1);
+  }
+  S.zombiesTotal++;
+  S.energy += 2; S.stats.dnaEarned += 2;
+  S.activity = Math.min(maxActivity(), S.activity + 1.5);
+  burstSparks(h.x, h.y + 1.2, h.z, '#8dff3a', 8, 2.4, 0.55, 0);
+  pulseEnergy();
+  if (S.time - W.lastZombieToastAt > 7) { W.lastZombieToastAt = S.time; toast('🧟 一名暴露者转化成了丧尸！+2 DNA', 'gold'); }
+}
+function updateHumans(dt) {
+  const hs = W.humans, n = hs.length;
+  for (let i = 0; i < n; i++) {
+    const h = hs[i];
+    if (h.state === 'zombie') {
+      h.cooldown = Math.max(0, h.cooldown - dt);
+      h.retarget -= dt;
+      if (h.retarget <= 0 || (h.target && (!h.target.alive || h.target.state !== 'sus'))) {
+        h.target = nearestSusHuman(h.x, h.z, hordeRange());
+        h.retarget = 0.45 + Math.random() * 0.35;
+      }
+      const t = h.target;
+      if (t && t.alive && t.state === 'sus') {
+        const dx = t.x - h.x, dz = t.z - h.z, d = Math.hypot(dx, dz), sp = hordeSpeed();
+        if (d < 1.35) {
+          if (h.cooldown <= 0) {
+            exposeHuman(t, 'secondary', { latency: 6.5 * latencyMult() });
+            h.cooldown = hordeCooldown();
+            if (t.state !== 'sus') h.target = null;
+          }
+        } else {
+          const step = Math.min(d, sp * dt), nx = h.x + dx / d * step, nz = h.z + dz / d * step;
+          if (!tryMoveEntity(h, nx, nz, 0.34)) {
+            const sx = h.x + dx / d * step, sz = h.z, tx2 = h.x, tz2 = h.z + dz / d * step;
+            if (!tryMoveEntity(h, sx, sz, 0.34)) {
+              if (!tryMoveEntity(h, tx2, tz2, 0.34)) { h.target = null; h.retarget = 0.2; }
+            }
+          }
+          h.yaw = angleLerp(h.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 8));
+          h.phase += sp * dt * 3.6;
+        }
+      } else {
+        wanderEntity(h, dt, 1.55, 15);
+      }
+    } else if (h.state === 'exp') {
+      h.timer -= dt;
+      if (h.timer <= 0) turnZombie(h);
+      else if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, 1.2, 12);
+    } else {
+      wanderEntity(h, dt, h.attached ? 1.05 : 1.5, h.attached ? 7 : 12);
+    }
+  }
+}
+function tryMoveEntity(e, nx, nz, pad) {
+  if (terrainHeight(nx, nz) < 0.08) return false;
+  if (pointBlocked(nx, nz, pad)) return false;
+  e.x = nx; e.z = nz; e.y = terrainHeight(nx, nz);
+  return true;
+}
+function pickWanderTarget(e, radius) {
+  const cx = e.attached ? e.attachX : e.homeX, cz = e.attached ? e.attachZ : e.homeZ;
+  if (Math.random() < 0.2) { e.tx = e.x; e.tz = e.z; e.wanderTimer = rand(0.9, 2.4); return; }
+  for (let a = 0; a < 8; a++) {
+    const ang = Math.random() * 6.283, rr = 2 + Math.random() * radius;
+    const tx = cx + Math.cos(ang) * rr, tz = cz + Math.sin(ang) * rr;
+    if (terrainHeight(tx, tz) < 0.25) continue;
+    if (pointBlocked(tx, tz, 0.55)) continue;
+    e.tx = tx; e.tz = tz; e.wanderTimer = rand(2.4, 5.8); return;
+  }
+  e.tx = cx; e.tz = cz; e.wanderTimer = rand(1.0, 2.0);
+}
+function wanderEntity(e, dt, speed, radius) {
+  e.wanderTimer -= dt;
+  const ddx = e.tx - e.x, ddz = e.tz - e.z;
+  if (e.wanderTimer <= 0 || Math.abs(ddx) + Math.abs(ddz) < 0.4) pickWanderTarget(e, radius);
+  const dx = e.tx - e.x, dz = e.tz - e.z, d = Math.hypot(dx, dz);
+  if (d < 0.08) return;
+  const step = Math.min(d, speed * dt);
+  const nx = e.x + dx / d * step, nz = e.z + dz / d * step;
+  if (!tryMoveEntity(e, nx, nz, 0.32)) { e.wanderTimer = 0; e.tx = e.x; e.tz = e.z; return; }
+  e.yaw = angleLerp(e.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 7));
+  e.phase += speed * dt * 4.2;
+}
+
+/* ---------------- 动物 ---------------- */
+function infectAnimal(a, viaAir) {
+  if (!a || !a.alive || a.infected) return false;
+  a.infected = true; a.target = null; a.retarget = 0;
+  const mem = a.chunk && a.chunk.mem;
+  if (mem) mem.animalsInf = Math.min(mem.animalsTotal, (mem.animalsInf || 0) + 1);
+  S.stats.animalsInfected++;
+  if (a.type === 'bird') { a.travelTimer = 2.8 + Math.random() * 2.2; }
+  else { a.cd = 0.6; }
+  const gy = a.type === 'bird' ? a.y : terrainHeight(a.x, a.z) + 0.8;
+  burstSparks(a.x, gy, a.z, '#ff7a5c', 10, 2.6, 0.5, 0);
+  spawnRing(a.x, Math.max(0.3, terrainHeight(a.x, a.z) + 0.35), a.z, '#ff9a5c', 2.8, 0.55);
+  if (!viaAir) {
+    addExposure(4);
+    toast('🐦 已感染' + animalName(a.type) + '！它会替你传播病毒', 'warn');
+  }
+  return true;
+}
+function updateAnimals(dt) {
+  const lvAnim = up('animal');
+  for (let i = 0; i < W.animals.length; i++) {
+    const a = W.animals[i];
+    if (a.trip) {
+      a.trip.t += dt;
+      const k = smooth(a.trip.t / a.trip.dur);
+      a.homeX = lerp(a.trip.x0, a.trip.x1, k);
+      a.homeZ = lerp(a.trip.z0, a.trip.z1, k);
+      a.tripLift = Math.sin(Math.PI * clamp(a.trip.t / a.trip.dur, 0, 1)) * 7;
+      if (a.trip.t >= a.trip.dur) { a.homeX = a.trip.x1; a.homeZ = a.trip.z1; a.trip = null; a.tripLift = 0; }
+    }
+    if (a.type === 'bird') {
+      const px = a.x, pz = a.z;
+      a.phase += dt * a.angSpd;
+      a.x = a.homeX + Math.cos(a.phase) * a.orbitR;
+      a.z = a.homeZ + Math.sin(a.phase) * a.orbitR * 0.85;
+      const gy = terrainHeight(a.x, a.z);
+      a.y = Math.max(gy + 6, gy + a.alt + Math.sin(a.phase * 1.7) * 1.8) + (a.tripLift || 0);
+      const mdx = a.x - px, mdz = a.z - pz;
+      if (Math.abs(mdx) + Math.abs(mdz) > 1e-4) a.yaw = angleLerp(a.yaw, Math.atan2(mdx, mdz), 1 - Math.exp(-dt * 6));
+      if (a.infected && lvAnim > 0) {
+        a.travelTimer -= dt;
+        if (a.travelTimer <= 0) { a.travelTimer = birdInterval() * rand(0.9, 1.15); tryBirdSeed(a); }
+      }
+    } else {
+      a.cd = Math.max(0, a.cd - dt);
+      if (a.infected && lvAnim > 0) {
+        a.retarget -= dt;
+        if (a.retarget <= 0 || (a.target && (!a.target.alive || a.target.state !== 'sus'))) {
+          a.target = nearestSusHuman(a.x, a.z, animalChaseRange());
+          a.retarget = 0.4 + Math.random() * 0.3;
+        }
+        const t = a.target;
+        if (t && t.alive && t.state === 'sus') {
+          const dx = t.x - a.x, dz = t.z - a.z, d = Math.hypot(dx, dz), sp = animalSpeed();
+          if (d < 1.55) {
+            if (a.cd <= 0) { exposeHuman(t, 'animal'); a.cd = 1.35; if (t.state !== 'sus') a.target = null; }
+          } else {
+            const step = Math.min(d, sp * dt), nx = a.x + dx / d * step, nz = a.z + dz / d * step;
+            if (!tryMoveEntity(a, nx, nz, 0.25)) { a.target = null; a.retarget = 0.25; }
+            a.yaw = angleLerp(a.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 9));
+            a.stride += dt * 12;
+          }
+        } else wanderAnimal(a, dt, 2.0, 15);
+      } else wanderAnimal(a, dt, a.type === 'dog' ? 1.5 : 1.15, 11);
+      a.y = terrainHeight(a.x, a.z);
+    }
+  }
+}
+function wanderAnimal(a, dt, speed, radius) {
+  a.wanderTimer -= dt;
+  if (a.wanderTimer <= 0 || Math.abs(a.tx - a.x) + Math.abs(a.tz - a.z) < 0.35) {
+    if (Math.random() < 0.25) { a.tx = a.x; a.tz = a.z; a.wanderTimer = rand(0.6, 1.8); }
+    else {
+      const ang = Math.random() * 6.283, rr = 2 + Math.random() * radius;
+      a.tx = a.homeX + Math.cos(ang) * rr; a.tz = a.homeZ + Math.sin(ang) * rr; a.wanderTimer = rand(2.2, 5);
+    }
+  }
+  const dx = a.tx - a.x, dz = a.tz - a.z, d = Math.hypot(dx, dz);
+  if (d < 0.08) return;
+  const step = Math.min(d, speed * dt), nx = a.x + dx / d * step, nz = a.z + dz / d * step;
+  if (!tryMoveEntity(a, nx, nz, 0.25)) { a.tx = a.x; a.tz = a.z; a.wanderTimer = 0.2; return; }
+  a.yaw = angleLerp(a.yaw, Math.atan2(dx, dz), 1 - Math.exp(-dt * 7));
+  a.stride += dt * 8;
+}
+function tryBirdSeed(a) {
+  const cx0 = a.chunk.cx, cz0 = a.chunk.cz, R = birdRange();
+  for (let tries = 0; tries < 7; tries++) {
+    const cx = cx0 + randInt(-R, R), cz = cz0 + randInt(-R, R);
+    if (cx === cx0 && cz === cz0) continue;
+    const key = cx + ',' + cz;
+    let seeded = false;
+    const ch = W.chunks.get(key);
+    if (ch) {
+      const t = ch.humans.find(h => h.state === 'sus');
+      if (t && exposeHuman(t, 'animal')) seeded = true;
+    } else {
+      const m = ensureChunkMem(cx, cz);
+      if (m.exposed + m.zombies < m.humansTotal) { m.exposed++; registerInfected('animal', 0); seeded = true; }
+    }
+    if (seeded) {
+      const tx = cx * CHUNK + rand(-16, 16), tz = cz * CHUNK + rand(-16, 16);
+      a.trip = { t: 0, dur: 2.8, x0: a.homeX, z0: a.homeZ, x1: tx, z1: tz };
+      if (S.time - W.lastBirdToastAt > 8) { W.lastBirdToastAt = S.time; toast('🕊 感染飞鸟正把病毒带向远方街区…', 'cyan'); }
+      return true;
+    }
+  }
+  return false;
+}
+
+/* ---------------- 水源 / 信号塔 / 生物质 ---------------- */
+function waterRingY(s) { return s.type === 'fountain' ? s.y - 0.35 : 0.12; }
+function infectSource(s) {
+  if (!s || s.infected) return false;
+  s.infected = true; s.chunk.mem.waterInf[s.idx] = true;
+  s.marker.material = MAT_SRC_INF; s.timer = 1.2; s.pulse = 0;
+  S.stats.waters++;
+  addExposure(10);
+  spawnRing(s.x, waterRingY(s), s.z, '#8dff3a', 10.5, 1.15);
+  burstMist(s.x, s.y + 0.4, s.z, '#7fe8ff', 16, 3.6, 1.1);
+  toast('💧 水源已污染！附近饮水的居民将陆续感染', 'cyan');
+  return true;
+}
+function updateSources(dt) {
+  for (let i = 0; i < W.sources.length; i++) {
+    const s = W.sources[i];
+    if (!s.infected) continue;
+    s.pulse += dt; s.timer -= dt;
+    if (s.timer > 0) continue;
+    s.timer = waterInterval();
+    const lv = up('water'); if (lv <= 0) continue;
+    const maxN = lv >= 2 ? 2 : 1;
+    const cand = [];
+    for (let j = 0; j < s.chunk.humans.length; j++) {
+      const h = s.chunk.humans[j];
+      if (h.state !== 'sus') continue;
+      const d = dist2D(h.x, h.z, s.x, s.z);
+      if (d < 28) cand.push({ h, d });
+    }
+    cand.sort((x, y) => x.d - y.d);
+    let any = false;
+    for (let j = 0; j < cand.length && j < maxN; j++) {
+      if (Math.random() < (lv >= 2 ? 0.9 : 0.72)) {
+        if (exposeHuman(cand[j].h, 'water', { bonus: lv >= 2 ? 1 : 0 })) any = true;
+      }
+    }
+    if (any || (cand.length && Math.random() < 0.35)) spawnRing(s.x, waterRingY(s), s.z, '#55e6ff', 8.5, 0.95);
+  }
+}
+function infectTower(t) {
+  if (!t || t.infected) return false;
+  t.infected = true; t.chunk.mem.towerInf = true;
+  t.marker.material = MAT_TOWER_INF; t.timer = 1.0; t.pulse = 0;
+  S.stats.towers++;
+  addExposure(8);
+  spawnRing(t.x, t.y + 0.6, t.z, '#55e6ff', 20, 1.2);
+  burstSparks(t.x, t.y + 15.6, t.z, '#7fe8ff', 18, 6.5, 0.7, 0);
+  toast('📡 信号塔已入侵！手机网络开始"同步"感染同街区居民', 'cyan');
+  return true;
+}
+function updateTowers(dt) {
+  for (let i = 0; i < W.towers.length; i++) {
+    const t = W.towers[i];
+    if (!t.infected) continue;
+    t.pulse += dt; t.timer -= dt;
+    if (t.timer > 0) continue;
+    t.timer = netInterval();
+    const lv = up('net'); if (lv <= 0) continue;
+    const maxN = lv >= 2 ? 2 : 1;
+    const cand = [];
+    for (let j = 0; j < t.chunk.humans.length && cand.length < maxN; j++) {
+      const h = t.chunk.humans[j];
+      if (h.state === 'sus') cand.push(h);
+    }
+    if (!cand.length) continue;
+    let hit = 0;
+    for (let j = 0; j < cand.length; j++) if (exposeHuman(cand[j], 'network')) hit++;
+    if (hit > 0) {
+      spawnRing(t.x, t.y + 0.6, t.z, '#55e6ff', 21, 1.15);
+      burstSparks(t.x, t.y + 15.6, t.z, '#7fe8ff', 10, 5, 0.6, 0);
+      if (S.time - (W.lastNetToast || -99) > 7) { W.lastNetToast = S.time; toast('📶 信号塔同步完成：' + hit + ' 名居民被感染', 'cyan'); }
+    }
+  }
+}
+function updateMotes(dt) {
+  const P = S.player;
+  for (let i = 0; i < W.motes.length; i++) {
+    const m = W.motes[i];
+    if (m.collected) {
+      m.respawn -= dt;
+      if (m.respawn <= 0) m.collected = false;
+      continue;
+    }
+    const dx = P.x - m.x, dz = P.z - m.z, dy = P.y - m.y;
+    if (dx * dx + dz * dz < 3.4 && Math.abs(dy) < 3.2) {
+      m.collected = true; m.respawn = 32; m.sprite.visible = false;
+      S.activity = Math.min(maxActivity(), S.activity + 12);
+      S.energy += 2; S.stats.dnaEarned += 2;
+      burstSparks(m.x, m.y, m.z, '#c6ff6e', 12, 2.6, 0.6, 0);
+      spawnRing(m.x, Math.max(0.3, terrainHeight(m.x, m.z) + 0.4), m.z, '#c6ff6e', 2.4, 0.5);
+      pulseEnergy(); W.healFlash = 0.32;
+      if (S.time - W.lastMoteToast > 6) { W.lastMoteToast = S.time; toast('🌿 吸收生物质：活性 +12 · DNA +2', ''); }
+    }
+  }
+}
+
+/* ---------------- 气溶胶 ---------------- */
+function tryAerosol() {
+  if (S.screen !== 'playing' || S.paused) return false;
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') return false;
+  const lv = up('air'); if (lv <= 0) return false;
+  if (S.airCooldown > 0) return false;
+  const cost = airCost();
+  if (S.energy < cost) {
+    if (S.time - S.noDnaWarnAt > 1.6) { S.noDnaWarnAt = S.time; toast('DNA 不足：气溶胶需要 ' + cost + ' DNA', 'warn'); }
+    return false;
+  }
+  S.energy -= cost; S.airCooldown = airCdMax(); S.actionCooldown = 0.25;
+  const R = airRadius(), P = S.player;
+  const ringY = Math.max(terrainHeight(P.x, P.z) + 0.4, P.y - 0.7, 0.3);
+  spawnRing(P.x, ringY, P.z, '#b9ff5c', R, 0.9);
+  burstMist(P.x, P.y, P.z, '#a4ff5a', 28, R * 0.52, 1.25);
+  addExposure(14);
+  let hCount = 0, aCount = 0;
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (h.state !== 'sus') continue;
+    const dx = h.x - P.x, dz = h.z - P.z, dy = (h.y + 1) - P.y;
+    if (dx * dx + dz * dz + dy * dy * 0.35 <= R * R) {
+      if (exposeHuman(h, 'airborne')) hCount++;
+    }
+  }
+  if (lv >= 2 && up('animal') > 0) {
+    for (let i = 0; i < W.animals.length; i++) {
+      const a = W.animals[i];
+      if (a.infected) continue;
+      const dx = a.x - P.x, dz = a.z - P.z, dy = a.y - P.y;
+      if (dx * dx + dz * dz + dy * dy <= R * R) { if (infectAnimal(a, true)) aCount++; }
+    }
+  }
+  if (hCount || aCount) toast('☁ 气溶胶扩散：' + hCount + ' 人暴露' + (aCount ? ' · ' + aCount + ' 只动物感染' : ''), 'cyan');
+  else if (S.time - W.lastAirMiss > 2.2) { W.lastAirMiss = S.time; toast('☁ 气溶胶已释放，但范围内没有未感染者', 'cyan'); }
+  pulseEnergy();
+  return true;
+}
+
+/* =========================================================================
+ * 消杀无人机
+ * ========================================================================= */
+function spawnDrone() {
+  const ang = Math.random() * Math.PI * 2, dist = 44;
+  const x = S.player.x + Math.cos(ang) * dist, z = S.player.z + Math.sin(ang) * dist;
+  const y = Math.max(S.player.y + 9, terrainHeight(x, z) + 15);
+  const group = makeDroneGroup();
+  const d = { group, x, y, z, state: 'chase', age: 0, lost: 0, rot: rand(0, 6.28), sprayAcc: 0, lx: 0, lz: 0, leaveT: 0 };
+  group.position.set(x, y, z);
+  W.drones.push(d);
+  S.droneCooldown = 24;
+  S.exposure = Math.max(0, Math.min(S.exposure, exposureThreshold() - 24));
+  S.exposureDelay = 1.0;
+  showBanner('🚁 消杀无人机出动了！', '加速逃跑、升空或潜入水中甩开它；附着宿主也能隐身', 'danger', 3200);
+  toast('⚠ 暴露度达到阈值，消杀无人机正在锁定你', 'warn');
+  saveGame();
+}
+function removeDrone(i) {
+  const d = W.drones[i];
+  if (d.group && d.group.parent) scene.remove(d.group);
+  W.drones.splice(i, 1);
+}
+function updateDrones(dt) {
+  const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
+  const maxD = outbreakLevel() >= 3 ? 2 : 1;
+  if (!attached && S.exposure >= exposureThreshold() && S.droneCooldown <= 0 && W.drones.length < maxD && S.activity > 0) spawnDrone();
+  let hurt = false;
+  for (let i = W.drones.length - 1; i >= 0; i--) {
+    const d = W.drones[i];
+    d.age += dt; d.rot += dt * 3.2;
+    const P = S.player;
+    if (d.state === 'leave') {
+      d.x += d.lx * 15 * dt; d.z += d.lz * 15 * dt; d.y += 13 * dt;
+      d.leaveT -= dt;
+      if (d.leaveT <= 0 || d.age > 40) { removeDrone(i); continue; }
+    } else {
+      const dx = P.x - d.x, dz = P.z - d.z, dy = (P.y + 5) - d.y;
+      const hd = Math.hypot(dx, dz), td = Math.sqrt(hd * hd + dy * dy);
+      if (hd > 0.01) { const stp = Math.min(hd, 8.2 * dt); d.x += dx / hd * stp; d.z += dz / hd * stp; }
+      if (Math.abs(dy) > 0.1) d.y += Math.sign(dy) * Math.min(Math.abs(dy), 5.5 * dt);
+      if (attached) d.lost += dt * 4.5;
+      if (td > 62) d.lost += dt;
+      if (d.lost > 3.4 || d.age > 30) {
+        d.state = 'leave'; d.leaveT = 3.0;
+        const a = Math.random() * 6.283; d.lx = Math.cos(a); d.lz = Math.sin(a);
+        toast('✅ 已甩开消杀无人机', '');
+      }
+      if (!attached && hd < 14 && Math.abs(P.y - d.y) < 11.5) {
+        S.activity = Math.max(0, S.activity - droneDamagePerSec() * dt);
+        hurt = true; W.healFlash = 0;
+        d.sprayAcc += dt;
+        while (d.sprayAcc > 0.055) {
+          d.sprayAcc -= 0.055;
+          spawnMist(d.x + rand(-4.5, 4.5), d.y - 1.2 + rand(-1.2, 1.2), d.z + rand(-4.5, 4.5), rand(-1.4, 1.4), -3.5 - rand(0, 2), rand(-1.4, 1.4), 1.5, 0.42, 0.8, 0.42, 0.3);
+        }
+        if (S.activity <= 0) { d._killed = true; }
+      }
+    }
+    d.group.position.set(d.x, d.y + Math.sin(d.age * 5) * 0.25, d.z);
+    d.group.rotation.y = d.rot;
+    const rots = d.group.userData.rotors;
+    if (rots) for (let r = 0; r < rots.length; r++) rots[r].rotation.y = d.rot * 9 * (r % 2 ? 1 : -1);
+  }
+  if (hurt) W.hurtFlash = 0.28;
+  ENV.droneHurting = hurt;
+  if (W.drones.some(d => d._killed)) { die('被消杀无人机的消毒雾耗尽活性'); }
+}
+
+/* =========================================================================
+ * 玩家移动 / 环境 / 模拟步进
+ * ========================================================================= */
+function updatePlayerMovement(dt) {
+  const P = S.player;
+  let f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) + input.joyY;
+  let r = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + input.joyX;
+  const mag = Math.hypot(f, r);
+  if (mag > 1) { f /= mag; r /= mag; }
+  const yaw = S.camYaw;
+  const fwdX = -Math.sin(yaw), fwdZ = -Math.cos(yaw);
+  const rgtX = Math.cos(yaw), rgtZ = -Math.sin(yaw);
+  const sprint = (keys.ShiftLeft || keys.ShiftRight || input.joySprint) && mag > 0.15;
+  const speed = sprint ? 19.5 : 13.5;
+  const tvx = (fwdX * f + rgtX * r) * speed, tvz = (fwdZ * f + rgtZ * r) * speed;
+  const upIn = input.up || keys.Space;
+  const dnIn = input.down || keys.KeyC || keys.ControlLeft;
+  const tvy = upIn ? 11.5 : dnIn ? -12.5 : 0;
+  const k = 1 - Math.exp(-dt * 9);
+  W.vel.x = lerp(W.vel.x, tvx, k); W.vel.z = lerp(W.vel.z, tvz, k); W.vel.y = lerp(W.vel.y, tvy, 1 - Math.exp(-dt * 11));
+  P.x += W.vel.x * dt; P.z += W.vel.z * dt; P.y += W.vel.y * dt;
+  const g0 = terrainHeight(P.x, P.z);
+  const gh = Math.max(g0 + 1.0, WATER_LEVEL + 0.25);
+  if (P.y < gh) P.y = Math.min(gh, P.y + (gh - P.y) * Math.min(1, dt * 18) + 0.02);
+  if (!Number.isFinite(P.x) || !Number.isFinite(P.y) || !Number.isFinite(P.z)) {
+    P.x = SPAWN_X; P.z = SPAWN_Z; P.y = Math.max(terrainHeight(SPAWN_X, SPAWN_Z) + 2.6, 1.5); W.vel.x = W.vel.y = W.vel.z = 0;
+  }
+  W.moving = Math.hypot(W.vel.x, W.vel.z) + Math.abs(W.vel.y) > 1.2;
+  W.sprintActive = sprint && W.moving;
+}
+function updateChunksForPlayer() {
+  const changed = refreshChunks(S.player.x, S.player.z);
+  if (W.genQueue.length) processChunkQueue(W.genQueue.length > 20 ? 3 : 2);
+}
+function updateEnvironment(dt) {
+  const P = S.player;
+  const g0 = terrainHeight(P.x, P.z);
+  const inWater = g0 < -0.35 && P.y < 1.4;
+  const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
+  const el = ENV.el;
+  let drain = 0, regen = 0;
+  if (!attached) {
+    if (el > -0.05) {
+      const uvRes = [1, 0.5, 0.15][Math.min(2, up('uv'))];
+      const modeMul = S.mode === 'free' ? 0.5 : 1.12;
+      const altMul = P.y > 35 ? 1.18 : 1.0;
+      const sunMul = Math.max(0.12, ENV.dayF);
+      drain = 0.34 * sunMul * altMul * uvRes * modeMul;
+      if (inWater) drain *= 0.18;
+    } else {
+      regen = S.mode === 'free' ? 0.55 : 0.34;
+    }
+    if (inWater && (el > -0.05 || regen > 0)) regen += 0.05;
+    S.activity = clamp(S.activity + (regen - drain) * dt, 0, maxActivity());
+  }
+  ENV.inWater = inWater; ENV.uvDrain = drain; ENV.regen = regen;
+  if (P.y > S.stats.maxAlt) S.stats.maxAlt = P.y;
+  if (S.activity <= 0 && S.screen === 'playing') die(inWater ? '活性耗尽' : (ENV.night ? '活性耗尽' : '被日光灼烧至失活'));
+}
+function updateTrail(dt) {
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') return;
+  trailAccum -= dt;
+  if (trailAccum > 0) return;
+  trailAccum = 0.05;
+  if (!W.moving) return;
+  const P = S.player;
+  let col = S.mode === 'parasitic' && S.sporeState !== 'invaded' ? '#ff7aa8' : S.mode === 'free' ? '#ffb24d' : '#9dff3a';
+  _c.set(col);
+  spawnSpark(P.x + rand(-0.3, 0.3), P.y - 0.25 + rand(-0.3, 0.3), P.z + rand(-0.3, 0.3),
+    -W.vel.x * 0.05 + rand(-0.4, 0.4), -0.25 + rand(-0.3, 0.3), -W.vel.z * 0.05 + rand(-0.4, 0.4), 0.5, _c.r, _c.g, _c.b, -0.2);
+}
+function updateExposure(dt) {
+  if (S.exposureDelay > 0) S.exposureDelay -= dt;
+  else S.exposure = Math.max(0, S.exposure - 2.0 * dt);
+}
+
+function simStep(dt) {
+  if (S.screen !== 'playing' || S.paused) return;
+  S.time += dt;
+  S.dayTime = (S.dayTime + dt / DAY_LEN) % 1;
+  S.actionCooldown = Math.max(0, S.actionCooldown - dt);
+  S.airCooldown = Math.max(0, S.airCooldown - dt);
+  S.droneCooldown = Math.max(0, S.droneCooldown - dt);
+
+  if (S.mode === 'parasitic' && S.sporeState === 'attached') updateAttachment(dt);
+  else updatePlayerMovement(dt);
+  if (S.screen !== 'playing') return;
+
+  updateChunksForPlayer();
+  updateEnvironment(dt);
+  if (S.screen !== 'playing') return;
+
+  updateHumans(dt);
+  updateAnimals(dt);
+  updateSources(dt);
+  updateTowers(dt);
+  updateMotes(dt);
+  updateDrones(dt);
+  if (S.screen !== 'playing') return;
+  updateExposure(dt);
+  updateTrail(dt);
+
+  // 防卡死保底：当 DNA 连一次基础接触都不够时，环境中的游离基因片段会缓慢补充（3.5 秒 +1 DNA）
+  if (S.mode !== 'parasitic' || S.sporeState === 'invaded') {
+    if (S.energy < touchCost()) {
+      S.dnaPity = (S.dnaPity || 0) + dt;
+      if (S.dnaPity >= 3.5) {
+        S.dnaPity = 0; S.energy += 1; pulseEnergy();
+        if (S.time - (W.lastPityToast || -99) > 12) { W.lastPityToast = S.time; toast('🧬 环境中的游离基因片段：DNA +1', ''); }
+      }
+    } else S.dnaPity = 0;
+  }
+
+  // 自动存档（每 4 秒）
+  saveAccum += dt;
+  if (saveAccum >= 4) { saveAccum = 0; saveGame(); }
+}
+
+/* =========================================================================
+ * 相机
+ * ========================================================================= */
+function pointInBuilding(x, y, z) {
+  const ch = W.chunks.get(keyFor(x, z));
+  if (!ch) return false;
+  const bs = ch.info.buildings;
+  for (let i = 0; i < bs.length; i++) {
+    const b = bs[i];
+    if (x > b.x - b.w / 2 - 0.35 && x < b.x + b.w / 2 + 0.35 && z > b.z - b.d / 2 - 0.35 && z < b.z + b.d / 2 + 0.35 && y < b.y + b.h + 0.8) return true;
+  }
+  return false;
+}
+/* 从目标点向期望机位采样；若穿过建筑，返回可用的最大比例（0~1） */
+function clampCameraByBuildings(tx, ty, tz, dx, dy, dz) {
+  const steps = 18;
+  for (let i = 1; i <= steps; i++) {
+    const k = i / steps;
+    if (pointInBuilding(tx + (dx - tx) * k, ty + (dy - ty) * k, tz + (dz - tz) * k)) return Math.max(0.12, (i - 1) / steps - 0.02);
+  }
+  return 1;
+}
+function updateCamera(dt, t) {
+  if (S.screen === 'start') {
+    // 开始页镜头：从广场南侧缓慢摆动，看向喷泉、人群与远处霓虹楼群（与开局镜头同构图，更开阔）
+    const gyF = terrainHeight(0, 0);
+    let dx = -2.5 + Math.sin(t * 0.13) * 3.4;
+    let dz = 9.2 + Math.sin(t * 0.1) * 0.9;
+    let dy = gyF + 7.8 + Math.sin(t * 0.17) * 0.7;
+    const lookX = 0.6, lookY = gyF + 3.8, lookZ = 0;
+    const k = clampCameraByBuildings(lookX, lookY, lookZ, dx, dy, dz);
+    dx = lookX + (dx - lookX) * k; dz = lookZ + (dz - lookZ) * k; dy = lookY + (dy - lookY) * k;
+    camera.position.set(dx, dy, dz);
+    camera.lookAt(lookX, lookY, lookZ);
+    if (Math.abs(camera.fov - 58) > 0.05) { camera.fov = 58; camera.updateProjectionMatrix(); }
+    return;
+  }
+  const P = S.player;
+  const tx = P.x, ty = P.y + 1.25, tz = P.z;
+  if (W.camSnap || !W.camPos || !W.camTgt) {
+    W.camTgt = { x: tx, y: ty, z: tz };
+    W.camPos = {
+      x: tx + Math.sin(S.camYaw) * Math.cos(S.camPitch) * S.camDist,
+      y: ty + Math.sin(S.camPitch) * S.camDist,
+      z: tz + Math.cos(S.camYaw) * Math.cos(S.camPitch) * S.camDist
+    };
+    W.camSnap = false;
+  }
+  const kT = 1 - Math.exp(-dt * 14), kP = 1 - Math.exp(-dt * 11);
+  W.camTgt.x = lerp(W.camTgt.x, tx, kT); W.camTgt.y = lerp(W.camTgt.y, ty, kT); W.camTgt.z = lerp(W.camTgt.z, tz, kT);
+  const cp = S.camPitch, cd = S.camDist, cy = S.camYaw;
+  let dx = W.camTgt.x + Math.sin(cy) * Math.cos(cp) * cd;
+  let dy = W.camTgt.y + Math.sin(cp) * cd;
+  let dz = W.camTgt.z + Math.cos(cy) * Math.cos(cp) * cd;
+  const minY = terrainHeight(dx, dz) + 1.25;
+  if (dy < minY) dy = minY;
+  // 相机避让建筑：被挡住时立刻拉近，离开后再慢慢恢复
+  const hit = clampCameraByBuildings(W.camTgt.x, W.camTgt.y, W.camTgt.z, dx, dy, dz);
+  if (W.camHit === undefined || W.camHit > 1) W.camHit = 1;
+  W.camHit = hit < W.camHit ? hit : lerp(W.camHit, hit, 1 - Math.exp(-dt * 2.2));
+  if (W.camHit < 0.999) {
+    dx = W.camTgt.x + (dx - W.camTgt.x) * W.camHit;
+    dy = W.camTgt.y + (dy - W.camTgt.y) * W.camHit;
+    dz = W.camTgt.z + (dz - W.camTgt.z) * W.camHit;
+    const my2 = terrainHeight(dx, dz) + 0.9;
+    if (dy < my2) dy = my2;
+  }
+  W.camPos.x = lerp(W.camPos.x, dx, kP); W.camPos.y = lerp(W.camPos.y, dy, kP); W.camPos.z = lerp(W.camPos.z, dz, kP);
+  camera.position.set(W.camPos.x, W.camPos.y, W.camPos.z);
+  camera.lookAt(W.camTgt.x, W.camTgt.y, W.camTgt.z);
+  const tfov = (S.screen === 'playing' && W.sprintActive) ? 70 : 62;
+  if (Math.abs(camera.fov - tfov) > 0.05) { camera.fov = lerp(camera.fov, tfov, 1 - Math.exp(-dt * 5)); camera.updateProjectionMatrix(); }
+}
+
+/* =========================================================================
+ * HUD / 提示 / 进化面板
+ * ========================================================================= */
+function setText(el, txt) { txt = String(txt); if (el && el._t !== txt) { el._t = txt; el.textContent = txt; } }
+function setHTML(el, html) { if (el && el._h !== html) { el._h = html; el.innerHTML = html; } }
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function pulseEnergy() {
+  if (!dom.dnaChip) return;
+  dom.dnaChip.classList.remove('pop'); void dom.dnaChip.offsetWidth; dom.dnaChip.classList.add('pop');
+}
+function pulseHp() { if (dom.hpHolder) { dom.hpHolder.classList.remove('pop'); void dom.hpHolder.offsetWidth; dom.hpHolder.classList.add('pop'); } }
+
+function updatePromptAndAction() {
+  if (!dom.promptBox && !dom.actionText) return;
+  const ctx = getContext();
+  const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
+  const pKey = ctx.type + '|' + (ctx.enabled ? 1 : 0) + '|' + (ctx.urgent ? 1 : 0) + '|' + ctx.prompt + '|' + ctx.btn + '|' + ctx.subBtn + '|' + (attached ? 1 : 0);
+  if (pKey !== UI.lastActionKey) {
+    UI.lastActionKey = pKey;
+    if (dom.actionText) {
+      dom.actionText.innerHTML = '<b>E</b> <span>' + escapeHtml(ctx.prompt) + '</span>';
+      dom.actionText.classList.toggle('disabled', !ctx.enabled);
+      dom.actionText.classList.toggle('urgent', !!ctx.urgent);
+    }
+    if (dom.btnActMain) dom.btnActMain.textContent = ctx.btn;
+    if (dom.btnActSub) dom.btnActSub.textContent = ctx.subBtn || '';
+    if (dom.btnAct) {
+      dom.btnAct.disabled = !ctx.enabled;
+      dom.btnAct.classList.toggle('urgent', !!ctx.urgent);
+    }
+    if (dom.btnDetach) dom.btnDetach.classList.toggle('hidden', !attached);
+  }
+  const g = buildGuide(ctx);
+  if (g !== UI.lastGuide) { UI.lastGuide = g; if (dom.guideText) dom.guideText.textContent = g; }
+}
+
+function updateHUD() {
+  if (!dom.hpText) return;
+  const P = S.player, maxA = maxActivity();
+  setText(dom.hpText, Math.round(S.activity) + '/' + maxA + (S.mode === 'free' ? ' · 自由' : ' · 寄生'));
+  const hpPct = clamp(S.activity / maxA * 100, 0, 100);
+  dom.hpFill.style.width = hpPct.toFixed(1) + '%';
+  if (dom.hpHolder) dom.hpHolder.classList.toggle('low', hpPct < 30);
+  setText(dom.dnaText, S.energy);
+  setText(dom.altText, Math.max(0, Math.round(P.y)));
+  setText(dom.coordText, 'X ' + Math.round(P.x) + ' · Z ' + Math.round(P.z));
+  const hudAttached = S.mode === 'parasitic' && S.sporeState === 'attached';
+  setText(dom.hudMode, (S.mode === 'parasitic' ? (S.sporeState === 'invaded' ? (UI.touch ? '寄生型·已侵入' : '寄生型 · 已侵入') : hudAttached ? (UI.touch ? '寄生型·已附着' : '寄生型 · 已附着') : (UI.touch ? '寄生型·孢子' : '寄生型 · 游离孢子')) : (UI.touch ? '自由型·独立' : '自由型 · 独立存活')));
+
+  // 暴露度
+  const exp = Math.round(S.exposure), thr = exposureThreshold();
+  dom.expFill.style.width = clamp(exp, 0, 100) + '%';
+  if (dom.expHolder) dom.expHolder.classList.toggle('hot', S.exposure >= thr - 15);
+  setText(dom.expText, exp + '%');
+
+  // 目标
+  const infOk = S.infectedTotal >= ESC_INF, altOk = P.y >= ESC_ALT, lvl = outbreakLevel();
+  setHTML(dom.obj1, '🦠 累计感染 <b>' + Math.min(S.infectedTotal, ESC_INF) + '/' + ESC_INF + '</b>');
+  dom.obj1.classList.toggle('done', infOk);
+  setHTML(dom.obj2, '☁ 升空 <b>' + Math.min(Math.round(P.y), ESC_ALT) + '/' + ESC_ALT + 'm</b>');
+  dom.obj2.classList.toggle('done', altOk);
+  setHTML(dom.obj3, '☣ Lv.' + lvl + ' · 🧟 ' + S.zombiesTotal);
+  dom.obj3.classList.toggle('done', lvl >= 3);
+  setText(dom.infText, S.infectedTotal);
+  setText(dom.zomText, S.zombiesTotal);
+  let srcN = 0;
+  for (let i = 0; i < W.sources.length; i++) if (W.sources[i].infected) srcN++;
+  for (let i = 0; i < W.towers.length; i++) if (W.towers[i].infected) srcN++;
+  for (let i = 0; i < W.animals.length; i++) if (W.animals[i].infected) srcN++;
+  setText(dom.srcText, srcN);
+
+  // 逃逸按钮
+  const attached = S.mode === 'parasitic' && S.sporeState === 'attached';
+  const ready = infOk && altOk && !attached;
+  if (dom.escapeBtn) {
+    if (dom.escapeBtn._ready !== ready) { dom.escapeBtn._ready = ready; dom.escapeBtn.classList.toggle('ready', ready); }
+    dom.escapeBtn.disabled = !(infOk && altOk);
+  }
+  let sub;
+  if (infOk && altOk && attached) sub = '先按 F 脱离宿主，再点击逃逸';
+  else if (ready) sub = S.hasEscaped ? '已逃逸 · 点击回顾结算' : '条件已达成 · 点击破界逃逸';
+  else sub = '累计感染 ' + Math.min(S.infectedTotal, ESC_INF) + '/' + ESC_INF + ' · 高度 ' + Math.min(Math.round(P.y), ESC_ALT) + '/' + ESC_ALT + 'm';
+  setText(dom.escapeBtnSub, sub);
+
+  // 气溶胶按钮（触屏）
+  const airLv = up('air');
+  if (dom.btnAerosol) {
+    dom.btnAerosol.classList.toggle('hidden', airLv <= 0);
+    if (airLv > 0) {
+      const cd = S.airCooldown;
+      dom.btnAerosol.classList.toggle('cooling', cd > 0);
+      dom.btnAerosol.classList.toggle('ready', cd <= 0 && S.energy >= airCost());
+      setText(dom.btnAirSmall, cd > 0 ? cd.toFixed(1) + 's' : '气溶胶');
+    }
+  }
+
+  // 可进化提示点
+  let anyBuy = false;
+  for (let i = 0; i < UPGRADES.length; i++) {
+    const def = UPGRADES[i], lv = up(def.id);
+    if (lv < def.max && S.energy >= def.costs[lv]) { anyBuy = true; break; }
+  }
+  if (dom.evolveDot) dom.evolveDot.classList.toggle('hidden', !anyBuy || UI.evolveOpen);
+
+  // 环境标签
+  if (dom.envTag) {
+    let txt = '', cls = 'env-tag';
+    if (attached) { txt = '🕸 附着宿主：活性锁定 · 不会被无人机锁定'; cls += ''; }
+    else if (ENV.inWater) { txt = '💧 浸水保湿：紫外伤害 -82%'; cls += ' water'; }
+    else if (ENV.night) { txt = '🌙 夜间恢复活性 +' + (ENV.regen || 0).toFixed(2) + '/s'; cls += ' night'; }
+    else if (ENV.uvDrain > 0.005) { txt = '☀ 日光灼烧 -' + ENV.uvDrain.toFixed(2) + '/s' + (up('uv') === 0 ? ' · 进化抗紫外可减伤' : ''); cls += ' sun'; }
+    else { txt = '🌤 环境安全'; }
+    dom.envTag.textContent = txt;
+    if (dom.envTag._c !== cls) { dom.envTag._c = cls; dom.envTag.className = cls; }
+  }
+}
+
+function showBanner(title, sub, type, ms) {
+  if (!dom.banner) return;
+  dom.bannerTitle.textContent = title; dom.bannerSub.textContent = sub || '';
+  dom.banner.classList.remove('hidden'); dom.banner.classList.toggle('info', type === 'info');
+  if (bannerTimeout) clearTimeout(bannerTimeout);
+  bannerTimeout = setTimeout(() => { dom.banner.classList.add('hidden'); bannerTimeout = null; }, ms || 3000);
+}
+function hideBanner() {
+  if (bannerTimeout) { clearTimeout(bannerTimeout); bannerTimeout = null; }
+  if (dom.banner) dom.banner.classList.add('hidden');
+}
+function toast(text, cls) {
+  if (!dom.toasts) return;
+  const now = performance.now();
+  if (toastLast[text] && now - toastLast[text] < 1100) return;
+  toastLast[text] = now;
+  while (dom.toasts.children.length >= 3) dom.toasts.removeChild(dom.toasts.firstChild);
+  const el = document.createElement('div');
+  el.className = 'toast' + (cls ? ' ' + cls : '');
+  el.textContent = text;
+  dom.toasts.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 340); }, 2200);
+}
+
+/* ---------------- 进化面板 ---------------- */
+function openEvolve() {
+  if (S.screen !== 'playing' || UI.endOpen || UI.helpOpen) return;
+  UI.evolveOpen = true; S.paused = true;
+  releaseInputs();
+  if (dom.evolvePanel) dom.evolvePanel.classList.remove('hidden');
+  renderEvolve();
+}
+function closeEvolve() {
+  if (!UI.evolveOpen) return;
+  UI.evolveOpen = false;
+  if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
+  S.paused = UI.helpOpen;
+  lastTime = performance.now();
+  saveGame();
+  updateHUD();
+}
+function toggleEvolve() { if (UI.evolveOpen) closeEvolve(); else openEvolve(); }
+function renderEvolve() {
+  if (!dom.upgradeList) return;
+  setText(dom.evoDna, S.energy);
+  setText(dom.evoInf, S.infectedTotal);
+  setText(dom.evoCount, totalUpgradeLevels());
+  const sc = dom.upgradeList.scrollTop;
+  let html = '';
+  for (let i = 0; i < UPGRADES.length; i++) {
+    const def = UPGRADES[i], lv = up(def.id), maxed = lv >= def.max;
+    const cost = maxed ? null : def.costs[lv], can = !maxed && S.energy >= cost;
+    let pips = '';
+    for (let p = 0; p < def.max; p++) pips += '<i class="pip' + (p < lv ? ' on' : '') + '"></i>';
+    html += '<div class="upg ' + (maxed ? 'maxed' : lv > 0 ? 'owned' : '') + '">' +
+      '<div class="upg-ico">' + def.icon + '</div>' +
+      '<div class="upg-body">' +
+      '<div class="upg-top"><span class="upg-name">' + def.name + '</span><span class="upg-cat ' + (def.cat === 'surv' ? 'surv' : '') + '">' + (def.cat === 'surv' ? '生存' : '传播') + '</span><span class="pips">' + pips + '</span></div>' +
+      '<div class="upg-desc">' + def.desc + '</div>' +
+      (maxed ? '<div class="upg-max">✓ 已满级 · ' + def.next[def.max - 1] + '</div>' : '<div class="upg-next">下一级：' + def.next[lv] + '</div>') +
+      '</div>' +
+      (maxed
+        ? '<button class="upg-btn" disabled>已满级</button>'
+        : '<button class="upg-btn ' + (can ? 'can' : '') + '" data-buy="' + def.id + '" ' + (can ? '' : 'disabled') + '>' + (can ? '进化' : 'DNA 不足') + '<small>' + cost + ' DNA</small></button>') +
+      '</div>';
+  }
+  dom.upgradeList.innerHTML = html;
+  dom.upgradeList.scrollTop = sc;
+}
+function buyUpgrade(id) {
+  const def = UPGRADE_MAP[id]; if (!def) return false;
+  const lv = up(id); if (lv >= def.max) return false;
+  const cost = def.costs[lv]; if (S.energy < cost) return false;
+  S.energy -= cost; S.stats.dnaSpent += cost; S.evolutions[id] = lv + 1;
+  if (id === 'membrane') S.activity = Math.min(maxActivity(), S.activity + 25);
+  const P = S.player;
+  const gy = Math.max(terrainHeight(P.x, P.z) + 0.4, 0.4);
+  burstSparks(P.x, P.y + 0.4, P.z, '#ffe36a', 18, 4.5, 0.8, -0.2);
+  spawnRing(P.x, Math.max(gy, P.y - 0.8), P.z, '#ffe36a', 6, 0.8);
+  toast('🧬 进化完成：' + def.name + ' Lv.' + (lv + 1), 'gold');
+  pulseEnergy();
+  saveGame();
+  renderEvolve();
+  UI.lastActionKey = '';
+  return true;
+}
+
+/* ---------------- 帮助 ---------------- */
+function openHelp() {
+  if (UI.helpOpen) return;
+  UI.helpOpen = true;
+  if (S.screen === 'playing') { S.paused = true; releaseInputs(); }
+  if (dom.helpModal) dom.helpModal.classList.remove('hidden');
+}
+function closeHelp() {
+  if (!UI.helpOpen) return;
+  UI.helpOpen = false;
+  if (dom.helpModal) dom.helpModal.classList.add('hidden');
+  if (S.screen === 'playing') { S.paused = UI.evolveOpen || UI.helpOpen; lastTime = performance.now(); }
+}
+
+/* =========================================================================
+ * 主循环
+ * ========================================================================= */
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!lastTime) lastTime = now;
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  if (!(dt > 0)) dt = 0.016;
+  dt = Math.min(dt, 0.2);
+  realT += dt;
+
+  if (S.screen === 'start') {
+    S.dayTime = (S.dayTime + dt / DAY_LEN) % 1;
+    refreshChunks(S.player.x, S.player.z);
+    processChunkQueue(2);
+    updateCamera(dt, realT);
+    updateWorldVisuals(dt, realT);
+    if (renderer) renderer.render(scene, camera);
+    return;
+  }
+
+  if (S.screen === 'playing' && !S.paused) {
+    // 低帧率时用最多 4 个子步补足时间，避免游戏变成“慢动作”
+    let rem = dt;
+    for (let i = 0; i < 4 && rem > 1e-4; i++) {
+      const step = Math.min(rem, 0.05);
+      simStep(step);
+      rem -= step;
+      if (S.screen !== 'playing') break;
+    }
+  }
+
+  if (W.hurtFlash > 0) W.hurtFlash = Math.max(0, W.hurtFlash - dt);
+  if (W.healFlash > 0) W.healFlash = Math.max(0, W.healFlash - dt);
+
+  updateCamera(dt, realT);
+  updateWorldVisuals(dt, realT);
+
+  if (S.screen === 'playing') {
+    updatePromptAndAction();
+    uiAccum += dt;
+    if (uiAccum >= 0.08) { uiAccum = 0; updateHUD(); }
+  }
+  if (dom.fxHurt) {
+    const on = W.hurtFlash > 0 || W.healFlash > 0;
+    dom.fxHurt.classList.toggle('on', on);
+    dom.fxHurt.classList.toggle('heal', W.healFlash > 0 && W.hurtFlash <= 0);
+  }
+  // 帧率过低时自动降低渲染分辨率（移动端保底）
+  perfAccum += dt; perfFrames++;
+  if (perfAccum > 2.5) {
+    const avg = perfAccum / perfFrames;
+    if (avg > 0.035 && renderer.getPixelRatio() > 1.01) {
+      renderer.setPixelRatio(Math.max(1, renderer.getPixelRatio() - 0.25));
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    }
+    perfAccum = 0; perfFrames = 0;
+  }
+  if (renderer) renderer.render(scene, camera);
+}
+
+/* ---------------- 启动 ---------------- */
+storageOK = storageProbe();
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
