@@ -23,6 +23,7 @@ let cloudT = 0;
 
 /* ---------------- 调色板（实例化颜色） ---------------- */
 let H_SHIRT, H_SKIN, HZ_TORSO, HZ_HEAD, HE_TORSO, HE_HEAD, HZ_LEGS, HE_LEGS, H_LEGS, H_MEDIC_TORSO, H_MEDIC_LEGS, C_CROSS;
+let HE_HEAD_FEVER, HE_HEAD_SEVERE, HE_TORSO_FEVER, HE_TORSO_SEVERE;
 let C_AN_BIRD, C_AN_BIRD_HEAD, C_AN_DOG, C_AN_DOG_HEAD, C_AN_RAT, C_AN_RAT_HEAD, C_AN_INF, C_AN_INF_HEAD;
 let TC;
 
@@ -61,6 +62,11 @@ function initThree() {
   HE_HEAD = new THREE.Color('#ffd28a');
   HZ_LEGS = new THREE.Color('#2b2626');
   HE_LEGS = new THREE.Color('#4a4a55');
+  // v2.3 症状配色：2 期高烧发红 / 3 期重症青灰
+  HE_HEAD_FEVER = new THREE.Color('#ff8f7a');
+  HE_HEAD_SEVERE = new THREE.Color('#b8d8c2');
+  HE_TORSO_FEVER = new THREE.Color('#ff7433');
+  HE_TORSO_SEVERE = new THREE.Color('#c58a3e');
   H_LEGS = new THREE.Color('#26364d');
   H_MEDIC_TORSO = new THREE.Color('#f4f7fa');
   H_MEDIC_LEGS = new THREE.Color('#9fc4dd');
@@ -719,7 +725,8 @@ function buildChunk(cx, cz) {
       phase: rand(0, 6.283), timer: state === 'exp' ? rand(3, 8) : 0,
       target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: k % 6,
       kind, indoor, houseIdx, cureT: 0, flee: false, fleeT: 0, hideIdx: -1, boat: false, threatT: rand(0, 0.5),
-      threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i
+      threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i,
+      symp: 0, sympT: 0, incub: 0, hospSeek: null, hospChk: rand(0, 1.6), coughT: rand(0.6, 2.6)
     };
     ch.humans.push(h); W.humans.push(h);
   }
@@ -1014,7 +1021,8 @@ function renderHumans() {
     const moving = zombie || exp ? (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25) : (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.25);
     const bob = moving ? Math.abs(Math.sin(h.phase)) * 0.045 : 0;
     const baseY = h.y + bob;
-    const lean = zombie ? 0.14 : 0;
+    const symp = exp ? (h.symp | 0) : 0;   // v2.3 症状外观：2 期高烧发红，3 期重症青灰+弓背
+    const lean = zombie ? 0.14 : (exp && symp >= 3 ? 0.09 : 0);
     const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
     // 腿
     dummy.position.set(h.x, baseY + 0.31, h.z);
@@ -1028,13 +1036,13 @@ function renderHumans() {
     dummy.rotation.set(lean, h.yaw, Math.sin(h.phase * 0.5) * 0.03);
     dummy.updateMatrix();
     torsoIM.setMatrixAt(i, dummy.matrix);
-    torsoIM.setColorAt(i, zombie ? HZ_TORSO[h.cIdx % 3] : exp ? HE_TORSO : medic ? H_MEDIC_TORSO : H_SHIRT[h.cIdx % H_SHIRT.length]);
+    torsoIM.setColorAt(i, zombie ? HZ_TORSO[h.cIdx % 3] : exp ? (symp >= 3 ? HE_TORSO_SEVERE : symp >= 2 ? HE_TORSO_FEVER : HE_TORSO) : medic ? H_MEDIC_TORSO : H_SHIRT[h.cIdx % H_SHIRT.length]);
     // 头
     dummy.position.set(h.x + fx * (0.48 + lean), baseY + 1.62, h.z + fz * (0.48 + lean));
     dummy.rotation.set(zombie ? 0.18 : 0, h.yaw, 0);
     dummy.updateMatrix();
     headIM.setMatrixAt(i, dummy.matrix);
-    headIM.setColorAt(i, zombie ? HZ_HEAD : exp ? HE_HEAD : H_SKIN[h.cIdx % H_SKIN.length]);
+    headIM.setColorAt(i, zombie ? HZ_HEAD : exp ? (symp >= 3 ? HE_HEAD_SEVERE : symp >= 2 ? HE_HEAD_FEVER : HE_HEAD) : H_SKIN[h.cIdx % H_SKIN.length]);
     if (medic && mi < MAX_HUMANS) {
       dummy.position.set(h.x + fx * 0.21, baseY + 1.05, h.z + fz * 0.21);
       dummy.rotation.set(0, h.yaw, 0);
@@ -1144,8 +1152,10 @@ function makeHumanInChunk(ch, hp, i, state, kind) {
     phase: rand(0, 6.283), timer: state === 'exp' ? rand(3, 8) : 0,
     target: null, retarget: rand(0, 0.5), cooldown: 0, attached: false, attachX: 0, attachZ: 0, cIdx: i % 6,
     kind: kind || '', indoor: false, houseIdx: -1, cureT: 0, flee: false, fleeT: 0, hideIdx: -1, boat: false, threatT: rand(0, 0.5),
-    threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i
+    threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i,
+    symp: 0, sympT: 0, incub: 0, hospSeek: null, hospChk: rand(0, 1.6), coughT: rand(0.6, 2.6)
   };
+  if (h.state === 'exp') h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
   ch.humans.push(h); W.humans.push(h);
   return h;
 }

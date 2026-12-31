@@ -75,6 +75,7 @@ function boot() {
     openFreePanel, closeFreePanel, toggleFreePanel, setTimeScale, toggleFreePause,
     freeSpawn, freeDeleteNearest, clearAllSpores, spawnSpore, removeHumanEntity, setFeatureNode, demoteZombies,
     setDiscoveryState, setCureProgress, performAction, performAerosol, humanInteract, hospitalTest, getActiveContext, camAnchorPos,
+    updateSymptom, symptomName, symptomStageOf, nearestHospitalTo, updateHospSeek, bumpSymptom, bumpSymptomNear,
     hospitalsInChunk(cx, cz) { return (chunkInfo(cx, cz).hospitals || []).map(h => ({ x: h.x, z: h.z, w: h.w, d: h.d, h: h.h, zone: h.zone })); },
     attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
     attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
@@ -97,6 +98,9 @@ function boot() {
         timeScale: (inFree() ? (freeCfg().timeScale || 1) : 1),
         ctl: (() => { const h = activeCtlHuman(); return h ? { x: +h.x.toFixed(1), z: +h.z.toFixed(1), state: h.state, kind: h.kind || '', id: h.id } : null; })(),
         ctlInList: !!(W.ctlHuman && W.humans.indexOf(W.ctlHuman) >= 0),
+        symp: (() => { const c = [0, 0, 0, 0]; for (const h of W.humans) if (h.alive && h.state === 'exp') c[Math.max(0, Math.min(3, h.symp | 0))]++; return c; })(),
+        hospSeekers: W.humans.filter(h => h.alive && h.hospSeek).length,
+        ctlSymp: (() => { const h = activeCtlHuman(); return h ? { state: h.state, symp: h.symp | 0, name: h.state === 'exp' ? symptomName(h.symp | 0) : '', sympT: +(h.sympT || 0).toFixed(1), incub: +(h.incub || 0).toFixed(1), seeking: !!h.hospSeek } : null; })(),
         anchor: (function(a){ a = camAnchorPos() || {}; return { x: +a.x || 0, y: +a.y || 0, z: +a.z || 0 }; })(), spores: W.spores.length, freePausedFlag: !!UI.freePaused, pausedFlag: !!S.paused,
         zombiesForm: W.humans.filter(h => h.alive && h.state === 'zombie').length,
         medicsHere: W.humans.filter(h => h.alive && h.state === 'sus' && h.kind === 'medic').length,
@@ -944,7 +948,10 @@ function freeSpawn(kind) {
   if (state === 'zombie') mem.zombies = Math.min(mem.humansTotal, (mem.zombies | 0) + 1);
   else if (state === 'exp') mem.exposed = Math.min(mem.humansTotal - (mem.zombies | 0), (mem.exposed | 0) + 1);
   const h = makeHumanInChunk(ch, hp, idx, state, hp.kind || '');
-  if (state === 'exp') { if (featureUnlocked('zombieForm')) h.timer = rand(4, 7); else { h.timer = 0; h.carrier = true; } }
+  if (state === 'exp') {
+    if (featureUnlocked('zombieForm')) h.timer = rand(4, 7); else { h.timer = 0; h.carrier = true; }
+    h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
+  }
   toast(kind === 'zombie' ? '🧟 已生成 1 名丧尸' : kind === 'exp' ? '🦠 已生成 1 名感染者（暴露者）' : kind === 'medic' ? '🩺 已生成 1 名医护人员' : '👤 已生成 1 名人类', 'gold');
   renderFreePanel();
   return h;
@@ -1075,7 +1082,7 @@ function humanContext() {
   }
   if (hospitalAt(h.x, h.z)) {
     ctx.type = 'hospital'; ctx.enabled = true; ctx.label = '进医院检测';
-    ctx.prompt = '按 E 进医院做检测（区域内有感染者/丧尸 → 触发病毒发现）'; ctx.btn = '检测'; ctx.subBtn = '进医院';
+    ctx.prompt = '按 E 进医院做检测（区域内有感染者/丧尸 → 触发病毒发现）' + (h.state === 'exp' ? ' · 当前症状：' + symptomName(h.symp | 0) : ''); ctx.btn = '检测'; ctx.subBtn = '进医院';
     return ctx;
   }
   const ab = nearestToList(h, 3.2, o => o.state === 'exp' || o.state === 'zombie');
@@ -1084,7 +1091,7 @@ function humanContext() {
     ctx.prompt = '按 E 对异常者采样检测（会触发病毒发现）'; ctx.btn = '采样'; ctx.subBtn = '检测异常';
     return ctx;
   }
-  ctx.prompt = '操控人类：WASD/摇杆移动 · 去医院区域或靠近感染者按 E 检测'; ctx.btn = '检测'; ctx.subBtn = '找医院/异常者';
+  ctx.prompt = '操控人类：WASD/摇杆移动 · 去医院区域或靠近感染者按 E 检测' + (h.state === 'exp' ? ' · 当前症状：' + symptomName(h.symp | 0) : ''); ctx.btn = '检测'; ctx.subBtn = '找医院/异常者';
   return ctx;
 }
 function getActiveContext() {
@@ -1241,6 +1248,7 @@ function renderFreePanel() {
       <div class="fp-row fp-wrap">
         <button class="fp-btn danger" data-fa="del">🗑 删除最近单位</button>
         <button class="fp-btn danger" data-fa="clearspores">🧹 清空孢子</button>
+        <button class="fp-btn" data-fa="sympt">🤒 最近感染者症状+1</button>
       </div>
       <p class="fp-note">生成会写入区块数据（重载区块也保留）；删除会同步区块数据并从场景移除，不复制实体。</p>
     </div>
@@ -1306,6 +1314,7 @@ function onFreePanelClick(e) {
   if (fa === 'spawn') { freeSpawn(b.getAttribute('data-v')); updateHUD(true); return; }
   if (fa === 'del') { freeDeleteNearest(); updateHUD(true); return; }
   if (fa === 'clearspores') { clearAllSpores(); toast('🧹 已清空所有寄生孢子', 'gold'); renderFreePanel(); return; }
+  if (fa === 'sympt') { bumpSymptomNear(); return; }
   if (fa === 'feat') { setFeatureNode(b.getAttribute('data-id'), b.getAttribute('data-on') === '1'); return; }
   if (fa === 'disc') { setDiscoveryState(true, true); return; }
   if (fa === 'redisc') { setDiscoveryState(false, false); return; }
@@ -1836,6 +1845,9 @@ function exposeHuman(h, route, opts) {
   const baseLat = opts.latency !== undefined ? opts.latency : (route === 'water' ? 9.5 : route === 'network' ? 8.0 : route === 'animal' ? 7.0 : 6.5 * latencyMult());
   h.timer = opts.latency !== undefined ? baseLat : baseLat * rand(0.85, 1.15);
   h.target = null;
+  // v2.3：新感染者 —— 症状从 0 期（无症状潜伏）开始；incub = 潜伏期（丧尸化解锁时 = 转丧尸计时，否则携带者 30s×latencyMult）
+  h.symp = 0; h.sympT = 0; h.coughT = rand(0.6, 2.6); h.hospSeek = null; h.hospChk = 1.6; h.carrier = false;
+  h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
   const mem = h.chunk && h.chunk.mem;
   if (mem) {
     mem.exposed++;
@@ -2013,6 +2025,104 @@ function escapeByBoat(h) {
   S.stats.fled = (S.stats.fled || 0) + 1;
   if (S.time - (W.lastFledToast || -99) > 8) { W.lastFledToast = S.time; toast('⛵ 有居民逃到海边乘船离开了！这个国家的人正在流失', 'warn'); }
 }
+/* ---------------- v2.3：症状升级 + 有症状者主动就医 ---------------- */
+// 每帧推进一名暴露者的症状：0 无症状 → 1 轻微咳嗽低热（小病，不去医院） → 2 高烧咳血（部分人决定去医院门诊） → 3 重症抽搐（必去医院）
+function updateSymptom(h, dt) {
+  if (!h || h.state !== 'exp') return 0;
+  h.sympT = (h.sympT || 0) + dt;
+  if (!(h.incub > 0)) h.incub = (featureUnlocked('zombieForm') && h.timer > 0) ? (h.timer + h.sympT) : (SYMPTOM_INCUB_CARRIER * latencyMult());
+  const st = symptomStageOf(h.sympT, h.incub);
+  const old = h.symp | 0;
+  if (st > old) {
+    h.symp = st;
+    if (h === W.ctlHuman) {
+      toast('🤒 症状升级 → ' + symptomName(st) + (st === 1 ? '（小病：不会去医院）' : st === 2 ? '（明显症状：部分人会去医院门诊）' : '（重症：一定去医院）'), st >= 2 ? 'warn' : '');
+    } else if (st >= 2 && S.time - (W.lastSympToast || -99) > 9 && Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z) < 90) {
+      W.lastSympToast = S.time;
+      toast('🤒 有感染者出现明显症状（' + symptomName(st) + '）' + (st >= 3 ? '——会去医院就诊' : ''), 'warn');
+    }
+  }
+  // 咳嗽/咳血粒子（只给玩家附近的人渲染，省性能）
+  if (st >= 1 && !h.indoor) {
+    if (h.coughT === undefined) h.coughT = rand(0.6, 2.6);
+    h.coughT -= dt;
+    if (h.coughT <= 0) {
+      h.coughT = Math.max(0.8, rand(1.6, 3.6) - st * 0.35);
+      if (Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z) < 55) {
+        const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
+        burstSparks(h.x + fx * 0.45, h.y + 1.45, h.z + fz * 0.45, st === 1 ? '#eef7f0' : st === 2 ? '#ffd0b0' : '#ff9a8a', st >= 3 ? 3 : 2, 0.9, 0.55, 0.35);
+      }
+    }
+  }
+  return st;
+}
+function nearestHospitalTo(x, z, range) {
+  let best = null, bd = (range || SYMPTOM_HOSP_RANGE) * (range || SYMPTOM_HOSP_RANGE);
+  for (const ch of W.chunks.values()) {
+    const hs = ch.info && ch.info.hospitals; if (!hs || !hs.length) continue;
+    for (let i = 0; i < hs.length; i++) {
+      const hp = hs[i], dx = hp.x - x, dz = hp.z - z, d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; best = hp; }
+    }
+  }
+  return best;
+}
+// 返回 true 表示这名暴露者当前正在去医院的路上（由调用方驱使其走向 h.hospSeek.tx/tz）
+function updateHospSeek(h, dt) {
+  const st = h.symp | 0;
+  if (S.virusDiscovered) { h.hospSeek = null; return false; }
+  // 已到医院区域 → 就诊时被检测出异常 → 触发病毒发现
+  if (h.hospSeek) {
+    const hp = hospitalAt(h.x, h.z);
+    if (hp) {
+      h.hospSeek = null;
+      triggerVirusDiscovery('symptom-hospital', h.x, h.z);
+      return false;
+    }
+  }
+  h.hospChk = (h.hospChk === undefined ? 1.6 : h.hospChk) - dt;
+  if (st >= 2 && h.hospChk <= 0) {
+    h.hospChk = 1.6;
+    if (!h.hospSeek) {
+      // 0~1 期（无症状/轻微咳嗽）绝不去医院；2 期每次 34% 概率考虑去门诊；3 期重症必去
+      if (st >= 3 || Math.random() < 0.34) {
+        const hp = nearestHospitalTo(h.x, h.z, SYMPTOM_HOSP_RANGE);
+        if (hp) {
+          const zr = hp.zone || 5;
+          h.hospSeek = { hp: hp, tx: hp.x, tz: hp.z + hp.d / 2 + zr - 1.6 };
+          h.wanderTimer = 0;
+        }
+      }
+    } else if (!nearestHospitalTo(h.x, h.z, SYMPTOM_HOSP_RANGE + 20)) h.hospSeek = null;
+  }
+  return !!(h.hospSeek && st >= 2);
+}
+// 沙盒：指定暴露者症状升一级
+function bumpSymptom(h) {
+  if (!h || h.state !== 'exp') return null;
+  if (!(h.incub > 0)) h.incub = featureUnlocked('zombieForm') && h.timer > 0 ? h.timer : SYMPTOM_INCUB_CARRIER * latencyMult();
+  const cur = h.symp | 0;
+  if (cur >= 3) { toast('🤒 该感染者已是重症（3 期）', ''); return h; }
+  h.sympT = symptomThreshold(cur + 1, h.incub) + 0.05;
+  if (cur + 1 >= 2) h.hospChk = 0;
+  updateSymptom(h, 0.0001);
+  return h;
+}
+function bumpSymptomNear() {
+  const a = camAnchorPos();
+  let best = null, bd = 1e18;
+  for (const h of W.humans) {
+    if (!h.alive || h.state !== 'exp') continue;
+    const d = (h.x - a.x) * (h.x - a.x) + (h.z - a.z) * (h.z - a.z);
+    if (d < bd) { bd = d; best = h; }
+  }
+  if (!best) { toast('🤒 附近没有感染者：先用「🦠＋ 感染者」生成一个', 'warn'); return null; }
+  const r = bumpSymptom(best);
+  toast('🤒 最近感染者症状 → ' + symptomName(r.symp | 0), 'gold');
+  renderFreePanel(); updateHUD(true);
+  return r;
+}
+
 function updateHumans(dt) {
   const hs = W.humans, n = hs.length;
   for (let i = 0; i < n; i++) {
@@ -2027,6 +2137,7 @@ function updateHumans(dt) {
         else { h.timer -= dt; if (h.timer <= 0) turnZombie(h); }
         if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
       }
+      updateSymptom(h, dt);   // v2.3：受控人类也照常升级症状（不自动就医，自己去医院按 E 检测）
       h.target = null; h.flee = false; h.medTarget = null;
       continue;
     }
@@ -2070,7 +2181,21 @@ function updateHumans(dt) {
         if (h.timer <= 0) { turnZombie(h); continue; }
       }
       if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
-      if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, 1.2, 12);
+      // v2.3：症状升级（无症状 → 咳嗽低热 → 高烧咳血 → 重症）；只有明显症状（≥2 期）才可能去医院，重症必去
+      updateSymptom(h, dt);
+      const seeking = updateHospSeek(h, dt);
+      if (seeking && h.hospSeek) {
+        const hx = h.hospSeek.tx - h.x, hz = h.hospSeek.tz - h.z, hd = Math.hypot(hx, hz), hsp = (h.symp | 0) >= 3 ? 2.3 : 2.9;
+        if (hd > 0.5) {
+          const step = Math.min(hd, hsp * dt), nx = h.x + hx / hd * step, nz = h.z + hz / hd * step;
+          if (!tryMoveEntity(h, nx, nz, 0.32)) {
+            if (!tryMoveEntity(h, h.x + hx / hd * step, h.z, 0.32)) tryMoveEntity(h, h.x, h.z + hz / hd * step, 0.32);
+          }
+          h.yaw = angleLerp(h.yaw, Math.atan2(hx, hz), 1 - Math.exp(-dt * 8));
+          h.phase += hsp * dt * 4.0;
+          h.tx = h.x; h.tz = h.z;
+        }
+      } else if (Math.abs(h.tx - h.x) + Math.abs(h.tz - h.z) > 0.3) wanderEntity(h, dt, (h.symp | 0) >= 3 ? 0.75 : 1.2, 12);
     } else if (h.kind === 'medic') {
       // 医护人员：不逃跑，主动拿着解药去救暴露者（6m 内治疗，累计 5 秒治愈）
       h.medT -= dt;
@@ -2088,6 +2213,7 @@ function updateHumans(dt) {
           if (Math.random() < 0.35) burstSparks(best.x, best.y + 1.3, best.z, '#9ff5d0', 2, 1.8, 0.5, 0.5);
           if (best.cureT >= 5.0 && best.state === 'exp') {
             best.state = 'sus'; best.timer = 0; best.cureT = 0; best.target = null; best.flee = true; best.fleeT = 4.0; best.threatT = 0; best.hideIdx = -1;
+            best.symp = 0; best.sympT = 0; best.incub = 0; best.hospSeek = null; best.coughT = 0;   // v2.3：治愈后症状清零
             const m2 = best.chunk && best.chunk.mem; if (m2) m2.exposed = Math.max(0, m2.exposed - 1);
             S.stats.cured = (S.stats.cured || 0) + 1;
             spawnRing(best.x, best.y + 0.6, best.z, '#9ff5d0', 4.2, 0.7);
@@ -2658,7 +2784,8 @@ function triggerVirusDiscovery(how, hx, hz) {
     spawnRing(hx, Math.max(terrainHeight(hx, hz) + 0.6, 0.6), hz, '#ff5c5c', 9, 1.0);
     burstSparks(hx, terrainHeight(hx, hz) + 1.4, hz, '#ff6b6b', 10, 3.0, 0.6, 0);
   }
-  showBanner('🏥 病毒被发现了！', '医院检测到异常 · 人类进入防疫状态：解药研究解锁，从 0% 开始增长（感染者越多越慢）' + (shield ? ' · 医护人员戴上了面罩' : ''), 'danger', 4200);
+  const howLabel = ({ 'virus-enter': '病毒本体闯入医院', 'infected-enter': '有症状感染者在医院被检测到', 'zombie-enter': '丧尸闯入医院', 'infection-in-hospital': '医院内发生感染', 'death-in-hospital': '医院内出现死亡/转化', 'human-test': '医院实验室检测样本', 'human-sample': '人类采样送检', 'symptom-hospital': '有症状感染者到医院就诊被检测出', 'free-panel': '自由面板强制触发', 'test': '测试触发' })[how] || '医院检测到异常';
+  showBanner('🏥 病毒被发现了！', howLabel + ' · 人类进入防疫状态：解药研究解锁，从 0% 开始增长（感染者越多越慢）' + (shield ? ' · 医护人员戴上了面罩' : ''), 'danger', 4200);
   toast('💉 解药研究解锁：进度开始增长，冲到 100% 人类就赢了', 'warn');
   saveGame(); UI.lastActionKey = ''; UI.lastGuide = '';
   return true;
@@ -2680,7 +2807,9 @@ function updateHospitalDiscovery() {
         const h = hl[i];
         if (!h.alive || h.indoor) continue;
         if (h.state !== 'exp' && h.state !== 'zombie') continue;
-        if (h.x > x0 && h.x < x1 && h.z > z0 && h.z < z1) return triggerVirusDiscovery(h.state === 'zombie' ? 'zombie-enter' : 'infected-enter', h.x, h.z);
+        // v2.3：无症状/轻微咳嗽（0~1 期）的人来医院看小病/路过不会被检测成未知丧尸病毒；有明确症状（≥2 期）或丧尸才会被检测到
+        if (h.state === 'exp' && (h.symp | 0) < 2) continue;
+        if (h.x > x0 && h.x < x1 && h.z > z0 && h.z < z1) return triggerVirusDiscovery(h.state === 'zombie' ? 'zombie-enter' : (h.hospSeek ? 'symptom-hospital' : 'infected-enter'), h.x, h.z);
       }
     }
   }

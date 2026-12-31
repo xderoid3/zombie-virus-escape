@@ -2,7 +2,7 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '2.2';
+const VERSION = '2.3';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
 const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
@@ -345,6 +345,16 @@ function outbreakNextNeed() { const n = S.infectedTotal; return n < 10 ? 10 : n 
 function touchCost() { return up('eye') >= 1 ? 1 : 2; }
 function touchRange() { return (S.mode === 'free' ? 2.9 : 2.5) + (up('eye') >= 1 ? 0.2 : 0); }
 function latencyMult() { return [1, 0.75, 0.55][Math.min(2, up('eye'))]; }
+
+/* ---------------- v2.3：症状升级（潜伏 → 轻症 → 发病 → 重症）---------------- */
+// 0 无症状（潜伏期） / 1 轻微咳嗽低热（小病，不会去医院） / 2 高烧咳血（开始有人去医院门诊） / 3 重症抽搐（必去医院）
+const SYMPTOM_NAMES = ['无症状（潜伏期）', '轻微咳嗽、低热', '高烧、咳血', '重症抽搐、意识模糊'];
+const SYMPTOM_LEV = [0, 0.28, 0.60, 0.85];      // 症状升级节点（占潜伏期 incub 的比例）
+const SYMPTOM_INCUB_CARRIER = 30;               // 「丧尸化」未解锁（携带者）时的症状潜伏期（秒，再乘 latencyMult）
+const SYMPTOM_HOSP_RANGE = 150;                 // 有明显症状的人最多走多远去医院（米）
+function symptomName(st) { return SYMPTOM_NAMES[Math.max(0, Math.min(3, st | 0))]; }
+function symptomStageOf(t, incub) { const r = (t || 0) / Math.max(1, incub || SYMPTOM_INCUB_CARRIER); return r >= SYMPTOM_LEV[3] ? 3 : r >= SYMPTOM_LEV[2] ? 2 : r >= SYMPTOM_LEV[1] ? 1 : 0; }
+function symptomThreshold(st, incub) { return SYMPTOM_LEV[Math.max(1, Math.min(3, st | 0))] * Math.max(1, incub || SYMPTOM_INCUB_CARRIER); }
 function airCost() { return up('air') >= 2 ? 8 : 10; }
 function airCdMax() { return up('air') >= 2 ? 5 : 7; }
 function airRadius() { return up('air') >= 2 ? 22 : 14; }

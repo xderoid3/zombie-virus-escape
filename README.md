@@ -14,6 +14,19 @@
 - **胜利条件**：累计感染 ≥ 30 且海拔 ≥ 120m → 破界逃逸（可进入无尽模式）。
 - **本地存档**：每 4 秒自动写入 localStorage，刷新/重开可读档继续。
 
+## v2.3 新增（症状升级 + 有症状者主动就医）
+- **症状分期**（`config.js`：`SYMPTOM_NAMES / SYMPTOM_LEV / SYMPTOM_INCUB_CARRIER / symptomStageOf / symptomName / symptomThreshold`）：每个暴露者（`exp`）都有 `symp`（0~3 期）与 `sympT`（已潜伏时间），按潜伏期 `incub` 的比例推进：
+  - `0` 无症状（潜伏期，`sympT < 28%`）：外观同普通感染者，不去医院；
+  - `1` 轻微咳嗽、低热（`≥28%`）：偶尔冒白色咳嗽粒子，**小病照常散步，不会去医院**，医院也不当回事；
+  - `2` 高烧、咳血（`≥60%`）：头/躯干发红（`HE_HEAD_FEVER / HE_TORSO_FEVER`），咳橙色粒子，每 1.6s 判定一次、**34% 概率**决定去医院门诊（`hospSeek`，目标为医院区域边缘）；
+  - `3` 重症抽搐、意识模糊（`≥85%`）：外观青灰弓背（`HE_HEAD_SEVERE / HE_TORSO_SEVERE`）、行走变慢，**必去医院**（医院在 150m 内且已加载时）。
+  - `incub`：解锁「丧尸化」时 = 转丧尸计时（`h.timer`，约 6.5s×latencyMult），症状随之按比例快速出现；未解锁时携带者 `incub = 30s × latencyMult()`，同样会升级到 2/3 期但不会变丧尸——所以轻症/潜伏期不会就医，疫情拖久了才有人去。
+- **就医 → 发现病毒**：`updateHospSeek()` 驱使其走向 `hospSeek.tx/tz`，进入医院区域后由 `updateHospitalDiscovery()` 以 `symptom-hospital` 触发 `virusDiscovered`（`triggerVirusDiscovery` 的横幅会写明具体原因）；到达前先由 `updateHospSeek` 兜底检测。
+- **医院检测门槛**：`updateHospitalDiscovery()` ② 规则改为「暴露者 `symp≥2` 才被检测」，**无症状/轻微咳嗽的人路过医院或进医院看小病不会暴露**（丧尸、病毒本体闯入、医院内感染/死亡转化等事件仍照旧触发）。`humanTest()`（受控人类在医院按 E 检测）与 `human-sample` 采样不变。
+- **治愈清零**：医护把暴露者治好（`cureT≥5`）时 `symp/sympT/incub/hospSeek` 全部清零。
+- **自由模式**：面板「实体控制」新增「🤒 最近感染者症状+1」（`bumpSymptomNear()/bumpSymptom()`，`data-fa="sympt"`）；受控人类（`playerControl='human'`）也会升级症状，`getActiveContext()` 的提示里带「当前症状：…」，`state()` 新增 `symp: [各期人数]`、`hospSeekers`、`ctlSymp`；`__ZV__` 新增 `updateSymptom / symptomName / symptomStageOf / nearestHospitalTo / updateHospSeek / bumpSymptom / bumpSymptomNear`。
+- **修复**：主城医院在地形偏低的随机种子下可能整城不生成（`makeHospitalSpec` 增加 `force`，主城医院必出，60 个随机种子验证全部生成）。
+
 ## v2.2 新增（自由模式：沙盒 / 双视角控制）
 - **模式变量**：`S.gameMode = 'standard' | 'free'`。按 `Y` 或 HUD 右上「🛠 自由」切换，`setGameMode()` 只改控制/规则状态并复位控制绑定，**不调用任何世界重建**（世界、区块、疫源、解药进度原样保留）。退出自由模式时 `freeCfg` 回到默认、控制回到 virus。
 - **控制对象** `S.playerControl = 'human' | 'parasite' | 'none'`（按 `G` 循环，或面板按钮）：`setControl()` 直接引用已存在的人类对象（`W.ctlHuman`，不复制实体），释放时调用 `releaseCtlHuman()` 复位其 AI 字段（`target/wanderTimer/flee/medT`）再交回 AI。
@@ -61,6 +74,7 @@
 直接双击 `index.html`，或 `python3 -m http.server 8765` 后访问 `http://127.0.0.1:8765/`。
 
 ## 版本
+v2.3（症状升级：潜伏无症状 → 轻微咳嗽低热 → 高烧咳血 → 重症抽搐；轻症不就医不暴露，明显症状/重症才主动去医院并被检测出病毒）——在 v2.2 基础上叠加，存档向下兼容。
 v2.2（自由模式沙盒 / 双视角控制：控制对象与视角切换、输入隔离、时间/实体/进化/发现状态/规则开关面板）——在 v2.1 基础上叠加，存档向下兼容。
 v2.1（特征默认未解锁 / 解药默认关闭 / 医院发现触发链 / 丧尸化与气溶胶免疫改为特征节点）——在 v2.0 基础上收紧逻辑规则，存档格式向下兼容（v1、v2.0 存档可继续读取）。
 v2.0（跨国大海 / 民宅室内 / 医护人员与解药 / 人类逃亡 / 瞬移 / 倍速 / 无尽模式）——在 v1.0 基础上迭代，存档格式保持兼容（v1 存档可继续读取）。
