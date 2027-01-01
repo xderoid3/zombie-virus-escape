@@ -728,6 +728,7 @@ function buildChunk(cx, cz) {
       threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i,
       symp: 0, sympT: 0, incub: 0, hospSeek: null, hospChk: rand(0, 1.6), coughT: rand(0.6, 2.6)
     };
+    if (h.state === 'exp') h.symp = symptomTier();   // v2.4：感染者直接继承当前手动解锁的症状期
     ch.humans.push(h); W.humans.push(h);
   }
 
@@ -1155,7 +1156,7 @@ function makeHumanInChunk(ch, hp, i, state, kind) {
     threatX: 0, threatZ: 0, medT: rand(0, 0.5), medTarget: null, aliveHit: false, infoIdx: i,
     symp: 0, sympT: 0, incub: 0, hospSeek: null, hospChk: rand(0, 1.6), coughT: rand(0.6, 2.6)
   };
-  if (h.state === 'exp') h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
+  if (h.state === 'exp') h.symp = symptomTier();   // v2.4：感染者直接继承当前手动解锁的症状期
   ch.humans.push(h); W.humans.push(h);
   return h;
 }

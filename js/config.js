@@ -2,7 +2,7 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '2.3';
+const VERSION = '2.4';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
 const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
@@ -206,6 +206,8 @@ const S = {
   cure: 0, cureStage: 0, lastCureToast: -99,
   // ---- v2.1：特征锁定 / 医院发现链 / 解药研究默认关闭 ----
   features: {}, virusDiscovered: false, researchUnlocked: false, discoveredAt: null, discoveredBy: '',
+  // ---- v2.4：手动症状升级（6 个症状节点，默认全部未解锁）----
+  symptoms: {},
   // ---- v2.2 自由模式（沙盒 / 双视角控制，局内切换不重置世界）----
   gameMode: 'standard',        // 'standard' | 'free'
   playerControl: 'parasite',   // 'human' | 'parasite' | 'none'
@@ -226,7 +228,7 @@ const W = {
 };
 const FREE_CFG0 = () => ({ timeScale: 1, god: false, infRes: false, autoAI: true, forceRule: false });
 const ENV = { el: 0.5, dayF: 1, inWater: false, uvDrain: 0, night: false };
-const UI = { evolveOpen: false, helpOpen: false, endOpen: false, selMode: 'parasitic', lastActionKey: '', lastGuide: '', touch: false };
+const UI = { evolveOpen: false, helpOpen: false, endOpen: false, symptOpen: false, selMode: 'parasitic', lastActionKey: '', lastGuide: '', touch: false };
 
 /* ---------------- 升级表 ---------------- */
 const UPGRADES = [
@@ -346,15 +348,35 @@ function touchCost() { return up('eye') >= 1 ? 1 : 2; }
 function touchRange() { return (S.mode === 'free' ? 2.9 : 2.5) + (up('eye') >= 1 ? 0.2 : 0); }
 function latencyMult() { return [1, 0.75, 0.55][Math.min(2, up('eye'))]; }
 
-/* ---------------- v2.3：症状升级（潜伏 → 轻症 → 发病 → 重症）---------------- */
-// 0 无症状（潜伏期） / 1 轻微咳嗽低热（小病，不会去医院） / 2 高烧咳血（开始有人去医院门诊） / 3 重症抽搐（必去医院）
-const SYMPTOM_NAMES = ['无症状（潜伏期）', '轻微咳嗽、低热', '高烧、咳血', '重症抽搐、意识模糊'];
-const SYMPTOM_LEV = [0, 0.28, 0.60, 0.85];      // 症状升级节点（占潜伏期 incub 的比例）
-const SYMPTOM_INCUB_CARRIER = 30;               // 「丧尸化」未解锁（携带者）时的症状潜伏期（秒，再乘 latencyMult）
+/* ---------------- v2.4：症状升级（手动解锁 —— 花 DNA 在「症状」面板点症状树，像瘟疫公司那样）---------------- */
+// 0 无症状（潜伏期） / 1 轻症（咳嗽低热，不去医院） / 2 发病（高烧咳血，部分人去医院门诊） / 3 重症（抽搐昏迷，必去医院）
+const SYMPTOM_NAMES = ['无症状（潜伏期）', '轻症期 · 咳嗽低热', '发病期 · 高烧咳血', '重症期 · 抽搐衰竭'];
+const SYMPTOM_TREE = [
+  { id: 'cough', tier: 1, icon: '😷', name: '咳嗽', cost: 8, req: [],
+    desc: '进入轻症期：偶尔咳嗽（白色飞沫粒子），每 6.5s 尝试传染 8m 内 1 名未感染者（14%）。小病，不会去医院。' },
+  { id: 'fever', tier: 1, icon: '🌡️', name: '低热乏力', cost: 12, req: ['cough'],
+    desc: '飞沫传播间隔 6.5s→5s、概率 14%→24%；范围扩大到 9m。仍是小病，不会去医院。' },
+  { id: 'hemo', tier: 2, icon: '🩸', name: '高烧咳血', cost: 20, req: ['fever'],
+    desc: '进入发病期：外观发红、咳血粒子；每 1.6s 有 34% 概率决定去医院门诊（可能在医院被检测出病毒）。' },
+  { id: 'rash', tier: 2, icon: '🔴', name: '全身皮疹', cost: 18, req: ['fever'],
+    desc: '飞沫传播概率 +8%、传染距离 +1m；去医院概率 34%→50%（更容易暴露，但传得更快）。' },
+  { id: 'seizure', tier: 3, icon: '⚡', name: '抽搐', cost: 30, req: ['hemo'],
+    desc: '进入重症期：外观青灰弓背、走得慢、必去医院就诊 → 极高暴露风险（到达医院即被检测出）。' },
+  { id: 'coma', tier: 3, icon: '💀', name: '昏迷衰竭', cost: 36, req: ['seizure'],
+    desc: '丧尸化计时加快 30%；昏迷的重症患者就医必被检测到（医院检测门槛仍为 ≥2 期）。' }
+];
+const SYMPTOM_MAP = {}; for (const d of SYMPTOM_TREE) SYMPTOM_MAP[d.id] = d;
+const SYMPTOM_IDS = SYMPTOM_TREE.map(d => d.id);
 const SYMPTOM_HOSP_RANGE = 150;                 // 有明显症状的人最多走多远去医院（米）
+function emptySymptoms() { const o = {}; for (let i = 0; i < SYMPTOM_IDS.length; i++) o[SYMPTOM_IDS[i]] = false; return o; }
 function symptomName(st) { return SYMPTOM_NAMES[Math.max(0, Math.min(3, st | 0))]; }
-function symptomStageOf(t, incub) { const r = (t || 0) / Math.max(1, incub || SYMPTOM_INCUB_CARRIER); return r >= SYMPTOM_LEV[3] ? 3 : r >= SYMPTOM_LEV[2] ? 2 : r >= SYMPTOM_LEV[1] ? 1 : 0; }
-function symptomThreshold(st, incub) { return SYMPTOM_LEV[Math.max(1, Math.min(3, st | 0))] * Math.max(1, incub || SYMPTOM_INCUB_CARRIER); }
+function symptomTierOf(sym) { let t = 0; if (!sym) return 0; for (let i = 0; i < SYMPTOM_TREE.length; i++) { const d = SYMPTOM_TREE[i]; if (sym[d.id] && d.tier > t) t = d.tier; } return t; }
+function symptomHas(id) { return !!(S.symptoms && S.symptoms[id]); }
+function symptomTier() { return symptomTierOf(S.symptoms); }
+function symptomSeekProb() { return symptomHas('rash') ? 0.50 : 0.34; }
+function symptomCoughInt() { return symptomHas('fever') ? 5.0 : 6.5; }
+function symptomCoughProb() { return Math.min(0.6, 0.14 + (symptomHas('fever') ? 0.10 : 0) + (symptomHas('rash') ? 0.08 : 0) + (symptomHas('hemo') ? 0.08 : 0)); }
+function symptomCoughRange() { return 8 + (symptomHas('fever') ? 1 : 0) + (symptomHas('rash') ? 1 : 0); }
 function airCost() { return up('air') >= 2 ? 8 : 10; }
 function airCdMax() { return up('air') >= 2 ? 5 : 7; }
 function airRadius() { return up('air') >= 2 ? 22 : 14; }

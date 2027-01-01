@@ -14,7 +14,30 @@
 - **胜利条件**：累计感染 ≥ 30 且海拔 ≥ 120m → 破界逃逸（可进入无尽模式）。
 - **本地存档**：每 4 秒自动写入 localStorage，刷新/重开可读档继续。
 
-## v2.3 新增（症状升级 + 有症状者主动就医）
+## v2.4 新增（手动症状升级 UI —— 替换 v2.3 的潜伏期自动升级）
+> v2.3 的「按潜伏期比例自动升级症状」已全部移除（`SYMPTOM_LEV / SYMPTOM_INCUB_CARRIER / symptomStageOf / symptomThreshold / bumpSymptom` 删除）。症状现在像《瘟疫公司》一样，**由玩家花 DNA 在症状面板里手动点节点解锁**，不会随时间自动升级。
+
+- **症状树**（`config.js`：`SYMPTOM_TREE / SYMPTOM_MAP / SYMPTOM_IDS / emptySymptoms / symptomTier / symptomHas / symptomSeekProb / symptomCoughInt / symptomCoughProb / symptomCoughRange`，全局状态 `S.symptoms = {每个节点: false}` 默认全部未解锁）：
+  | 期 | 节点(🔑id) | 花费 | 前置 | 效果 |
+  |---|---|---|---|---|
+  | 1 轻症 | 😷 咳嗽 `cough` | 8 DNA | — | 进入轻症期：偶尔咳嗽（白色飞沫粒子），每 6.5s 在 8m 内 14% 概率飞沫传染 1 名未感染者。**小病，照常活动，不去医院** |
+  | 1 轻症 | 🌡️ 低热乏力 `fever` | 12 | cough | 飞沫间隔 6.5→5s、概率 14%→24%、范围 →9m。仍是轻症，不去医院 |
+  | 2 发病 | 🩸 高烧咳血 `hemo` | 20 | fever | 进入发病期：外观发红、咳橙色血粒子；每 1.6s 有 34% 概率决定去医院门诊 |
+  | 2 发病 | 🔴 全身皮疹 `rash` | 18 | fever | 飞沫概率 +8%、范围 +1m；就医概率 34%→50% |
+  | 3 重症 | ⚡ 抽搐 `seizure` | 30 | hemo | 进入重症期：外观青灰弓背、走得慢、**必定去医院** |
+  | 3 重症 | 💀 昏迷衰竭 `coma` | 36 | seizure | 丧尸化计时 +30%；重症者就医被检测（医院检测门槛仍为 ≥2 期） |
+- **症状期 = 已解锁节点的最高期**（`symptomTier()` 0~3，`SYMPTOM_NAMES`：无症状潜伏 / 轻症·咳嗽低热 / 发病·高烧咳血 / 重症·抽搐衰竭）。玩家解锁/锁定节点后 `syncAllSymptoms()` 立刻把场上全体暴露者 `h.symp` 同步到新期数，并且区块流式加载（`buildChunk / makeHumanInChunk`）里的暴露者同样继承当前期数；新被感染者（`exposeHuman`）与自由模式 `freeSpawn('exp')` 也直接继承。**没有 `sympT / incub` 进度条式升级**。
+- **就医与发现链**（`updateHospSeek`，沿用 `nearestHospitalTo / triggerVirusDiscovery`）：0~1 期绝不产生 `hospSeek`、医院检测门槛 `symp≥2` 不变；2 期按 `symptomSeekProb()` 每 1.6s 掷一次；3 期必去。到达医院区域即 `triggerVirusDiscovery('symptom-hospital')` → `virusDiscovered=true / researchUnlocked=true`，解药按原规则（感染越多越慢）从 0 开始涨。**不解锁 2/3 期症状又不去医院，研究永久不启动**。
+- **症状升级 UI**：
+  - HUD 顶部新增按钮 `🧫 症状 N期 (U)`（`#btnSympt / #symptLabel`），有可解锁节点且 DNA 够时亮红点；按 `U` 或点按钮打开 `#symptomPanel`（暂停游戏，`UI.symptOpen` 与进化/帮助/自由面板互斥，Esc/U 关闭）。
+  - 面板按 1/2/3 期分组（`.symp-head` + 风险徽章：轻症·不去医院 / 明显症状·1/3~1/2 去医院门诊 / 重症·必定就医），每节点显示图标、名称、期别、前置、效果说明、状态行（可解锁 / 还差 N DNA / 先解锁前置 / ✓ 已解锁）与购买按钮（`data-symp`）；点击 → `buySymptom(id)` 扣 DNA（计入 `stats.dnaSpent`）、写 `S.symptoms[id]=true`、同步全体、弹提示「🧫 症状升级：xxx → 全体现有感染者进入「…」」、存档 + 刷新面板/HUD。
+  - 已解锁节点不可重复购买；前置未满足或 DNA 不足时按钮禁用（`sympCanUnlock`）。
+- **自由模式面板**（`renderFreePanel` 实体区）：原「最近感染者症状+1」改为两个按钮「🧫 解锁下一期症状（手动）」（`unlockNextSymptomTier()`，沿主干 cough→fever→hemo→seizure 免费解锁下一条）与「↩ 重置症状」（`resetSymptoms()`，全部归 0 并同步全体）；沙盒 API `setSympNode(id, on)` 可单点解锁/锁定（解锁自动补齐前置）。
+- **存档**：`makeSaveObject` 新增 `symptoms`；读档恢复 `S.symptoms`（旧档无该字段 → 全部未解锁），`resetFeatureState()`（新游戏 / 回标题）同时清空症状。
+- **调试 API**（`window.__ZV__`）：`updateSymptom / symptomName / symptomTier / symptomHas / sympCanUnlock / buySymptom / setSympNode / resetSymptoms / unlockNextSymptomTier / openSymptomPanel / closeSymptomPanel / toggleSymptomPanel / renderSymptomPanel / nearestHospitalTo / updateHospSeek`；`state()` 新增 `symptoms / symptTier / symptOpen`，`ctlSymp` 精简为 `{state, symp, name, seeking}`。
+- **测试证据**（本地 `python3 -m http.server 8765` + Chromium/SwiftShader）：`testshots/v5.py` 16/16 PASS（默认未解锁 / 不随时间升级 / 面板分组与购买 / 前置与 DNA 门槛 / 轻症不就医 / 发病期 34%→50% / 重症必就医并触发 symptom-hospital 发现 / 昏迷 +30% / 自由面板解锁-重置 / 存档读档），`testshots/v5m.py` 4/4 PASS（390×844 移动端按钮布局、面板适配、面板内购买、关闭恢复）；回归：`smoke.py` 38/38、`v2.py` 40/40、`v3.py` 19/19、`v4.py` 25/25、`mobile.py` 10/10。
+
+## v2.3 新增（已被 v2.4 手动症状升级替换，以下为历史记录）
 - **症状分期**（`config.js`：`SYMPTOM_NAMES / SYMPTOM_LEV / SYMPTOM_INCUB_CARRIER / symptomStageOf / symptomName / symptomThreshold`）：每个暴露者（`exp`）都有 `symp`（0~3 期）与 `sympT`（已潜伏时间），按潜伏期 `incub` 的比例推进：
   - `0` 无症状（潜伏期，`sympT < 28%`）：外观同普通感染者，不去医院；
   - `1` 轻微咳嗽、低热（`≥28%`）：偶尔冒白色咳嗽粒子，**小病照常散步，不会去医院**，医院也不当回事；
@@ -67,13 +90,14 @@
 - **无尽模式**：见上；死亡或解药完成时结算「存活时间 / 累计感染 / 警报等级」并写入本机最佳纪录。
 
 ## 操作
-- 手机：左下摇杆移动，屏幕右侧单指拖动转视角，右下按钮互动/气溶胶/脱离，左下升降键上升/下降，右上 ⚡ 瞬移 / ⏩ 倍速 / 🧬 进化。
-- 电脑：WASD 移动，Shift 加速，空格/C 升降，E 互动，R 气溶胶，B/Tab 进化，F 脱离，T 瞬移，X 倍速，Esc 关闭面板。
+- 手机：左下摇杆移动，屏幕右侧单指拖动转视角，右下按钮互动/气溶胶/脱离，左下升降键上升/下降，右上 🧫 症状 / 🧬 进化 / ⚡ 瞬移 / ⏩ 倍速 / 🛠 自由。
+- 电脑：WASD 移动，Shift 加速，空格/C 升降，E 互动，R 气溶胶，B/Tab 进化，**U 症状升级面板**，F 脱离，T 瞬移，X 倍速，Esc 关闭面板。
 
 ## 本地运行
 直接双击 `index.html`，或 `python3 -m http.server 8765` 后访问 `http://127.0.0.1:8765/`。
 
 ## 版本
+v2.4（手动症状升级 UI：花 DNA 在症状面板点 6 个症状节点，症状期=已解锁最高期；轻症不就医、发病期 34%/50% 概率就医、重症必就医并触发病毒发现）——替换 v2.3 的潜伏期自动升级，存档向下兼容（旧档 symptoms 视为全未解锁）。
 v2.3（症状升级：潜伏无症状 → 轻微咳嗽低热 → 高烧咳血 → 重症抽搐；轻症不就医不暴露，明显症状/重症才主动去医院并被检测出病毒）——在 v2.2 基础上叠加，存档向下兼容。
 v2.2（自由模式沙盒 / 双视角控制：控制对象与视角切换、输入隔离、时间/实体/进化/发现状态/规则开关面板）——在 v2.1 基础上叠加，存档向下兼容。
 v2.1（特征默认未解锁 / 解药默认关闭 / 医院发现触发链 / 丧尸化与气溶胶免疫改为特征节点）——在 v2.0 基础上收紧逻辑规则，存档格式向下兼容（v1、v2.0 存档可继续读取）。

@@ -26,7 +26,8 @@ function cacheDOM() {
     'fxHurt', 'screenStart', 'btnStart', 'btnStartLabel', 'btnContinue', 'savePreview', 'modeParasitic', 'modeFree', 'btnHelpStart',
     'evolvePanel', 'upgradeList', 'evoDna', 'evoInf', 'evoCount', 'btnCloseEvolve', 'helpModal', 'btnCloseHelp',
     'endModal', 'endIco', 'endKicker', 'endTitle', 'endSub', 'endStats', 'btnLoadSave', 'btnContinueEndless', 'btnRestart', 'loadingMask',
-    'freeChip', 'btnFree', 'freeLabel', 'freePanel', 'freeBody', 'btnCloseFree'];
+    'freeChip', 'btnFree', 'freeLabel', 'freePanel', 'freeBody', 'btnCloseFree',
+    'btnSympt', 'symptLabel', 'symptomPanel', 'symptList', 'btnCloseSympt', 'sympDna', 'sympTier'];
   dom = {};
   ids.forEach(id => { dom[id] = $(id); });
   dom.hudMode = $('hudMode');
@@ -75,7 +76,8 @@ function boot() {
     openFreePanel, closeFreePanel, toggleFreePanel, setTimeScale, toggleFreePause,
     freeSpawn, freeDeleteNearest, clearAllSpores, spawnSpore, removeHumanEntity, setFeatureNode, demoteZombies,
     setDiscoveryState, setCureProgress, performAction, performAerosol, humanInteract, hospitalTest, getActiveContext, camAnchorPos,
-    updateSymptom, symptomName, symptomStageOf, nearestHospitalTo, updateHospSeek, bumpSymptom, bumpSymptomNear,
+    updateSymptom, symptomName, symptomTier, symptomHas, sympCanUnlock, buySymptom, setSympNode, resetSymptoms, unlockNextSymptomTier,
+    openSymptomPanel, closeSymptomPanel, toggleSymptomPanel, renderSymptomPanel, nearestHospitalTo, updateHospSeek,
     hospitalsInChunk(cx, cz) { return (chunkInfo(cx, cz).hospitals || []).map(h => ({ x: h.x, z: h.z, w: h.w, d: h.d, h: h.h, zone: h.zone })); },
     attachNearest() { const r = findNearestHuman(9999, 'sus'); if (!r) return false; this.teleport(r.h.x + 0.6, Math.max(r.h.y + 1.3, 1.2), r.h.z + 0.6); return attachHost(r.h); },
     attackZombieTest() { /* 仅测试用：把一个暴露者立刻转丧尸 */ },
@@ -85,7 +87,8 @@ function boot() {
         hp: +S.activity.toFixed(1), alt: +S.player.y.toFixed(1), x: +S.player.x.toFixed(1), z: +S.player.z.toFixed(1),
         exp: +S.exposure.toFixed(1), loaded: W.chunks.size, humans: W.humans.length, animals: W.animals.length,
         sources: W.sources.length, towers: W.towers.length, drones: W.drones.length, up: Object.assign({}, S.evolutions),
-        escaped: S.hasEscaped, time: +S.time.toFixed(1), paused: S.paused, evolveOpen: UI.evolveOpen, endOpen: UI.endOpen,
+        escaped: S.hasEscaped, time: +S.time.toFixed(1), paused: S.paused, evolveOpen: UI.evolveOpen, symptOpen: !!UI.symptOpen, endOpen: UI.endOpen,
+        symptoms: Object.assign({}, S.symptoms || {}), symptTier: symptomTier(),
         rub: S.rubEvent ? +S.rubEvent.timer.toFixed(2) : null, attached: !!(W.attachHost && W.attachHost.alive),
         cure: +(S.cure || 0).toFixed(1), medicsPool: S.medicsPool, country: S.curOcean ? '公海' : (S.curCountry || null),
         curCountryId: S.curCountryId, ocean: !!S.curOcean, teleCD: +(S.teleportCooldown || 0).toFixed(1), speed: S.speed,
@@ -100,7 +103,7 @@ function boot() {
         ctlInList: !!(W.ctlHuman && W.humans.indexOf(W.ctlHuman) >= 0),
         symp: (() => { const c = [0, 0, 0, 0]; for (const h of W.humans) if (h.alive && h.state === 'exp') c[Math.max(0, Math.min(3, h.symp | 0))]++; return c; })(),
         hospSeekers: W.humans.filter(h => h.alive && h.hospSeek).length,
-        ctlSymp: (() => { const h = activeCtlHuman(); return h ? { state: h.state, symp: h.symp | 0, name: h.state === 'exp' ? symptomName(h.symp | 0) : '', sympT: +(h.sympT || 0).toFixed(1), incub: +(h.incub || 0).toFixed(1), seeking: !!h.hospSeek } : null; })(),
+        ctlSymp: (() => { const h = activeCtlHuman(); return h ? { state: h.state, symp: h.symp | 0, name: h.state === 'exp' ? symptomName(h.symp | 0) : '', seeking: !!h.hospSeek } : null; })(),
         anchor: (function(a){ a = camAnchorPos() || {}; return { x: +a.x || 0, y: +a.y || 0, z: +a.z || 0 }; })(), spores: W.spores.length, freePausedFlag: !!UI.freePaused, pausedFlag: !!S.paused,
         zombiesForm: W.humans.filter(h => h.alive && h.state === 'zombie').length,
         medicsHere: W.humans.filter(h => h.alive && h.state === 'sus' && h.kind === 'medic').length,
@@ -157,7 +160,9 @@ function makeSaveObject() {
     discoveredAt: (typeof S.discoveredAt === 'number') ? S.discoveredAt : null, discoveredBy: S.discoveredBy || '',
     // ---- v2.2 自由模式（世界状态由现有字段承载；这里只记录模式/视角/规则开关）----
     gameMode: S.gameMode === 'free' ? 'free' : 'standard', playerView: S.playerView === 'human' ? 'human' : 'parasite',
-    playerControl: inFree() ? S.playerControl : 'parasite', freeCfg: Object.assign({}, freeCfg())
+    playerControl: inFree() ? S.playerControl : 'parasite', freeCfg: Object.assign({}, freeCfg()),
+    // ---- v2.4 手动症状节点 ----
+    symptoms: Object.assign({}, S.symptoms || {})
   };
 }
 function saveGame() {
@@ -269,7 +274,9 @@ function releaseInputs() {
   const cv = $('game'); if (cv) cv.classList.remove('dragging');
 }
 function hideAllOverlays() {
-  UI.evolveOpen = false; UI.helpOpen = false; UI.endOpen = false; UI.freeOpen = false; UI.freePaused = false;
+  UI.evolveOpen = false; UI.helpOpen = false; UI.endOpen = false; UI.freeOpen = false; UI.freePaused = false; UI.symptOpen = false;
+  if (dom.symptomPanel) dom.symptomPanel.classList.add('hidden');
+  if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
   if (dom.freePanel) dom.freePanel.classList.add('hidden');
   if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
   if (dom.helpModal) dom.helpModal.classList.add('hidden');
@@ -288,6 +295,7 @@ function resetFreeState() {
 function resetFeatureState() {
   S.evolutions = {};
   S.features = makeFeatures();
+  S.symptoms = emptySymptoms();   // v2.4：手动症状节点默认全部未解锁
   S.virusDiscovered = false; S.researchUnlocked = false; S.discoveredAt = null; S.discoveredBy = '';
   S.cure = 0; S.cureStage = 0;
 }
@@ -378,6 +386,9 @@ function loadGame() {
   S.researchUnlocked = !!sv.researchUnlocked && S.virusDiscovered;
   S.discoveredAt = (typeof sv.discoveredAt === 'number') ? sv.discoveredAt : null;
   S.discoveredBy = sv.discoveredBy || '';
+  // v2.4：恢复手动症状节点（旧档没有 symptoms 字段 → 全部未解锁）
+  S.symptoms = emptySymptoms();
+  if (sv.symptoms && typeof sv.symptoms === 'object') { for (let i = 0; i < SYMPTOM_IDS.length; i++) S.symptoms[SYMPTOM_IDS[i]] = !!sv.symptoms[SYMPTOM_IDS[i]]; }
   // v2.2：自由模式配置恢复（控制绑定的人类实体读档后重新就近绑定，不复制实体）
   S.gameMode = sv.gameMode === 'free' ? 'free' : 'standard';
   S.playerControl = 'parasite'; S.playerView = 'parasite';
@@ -565,6 +576,16 @@ function bindEvents() {
   };
   clickBlur(dom.btnAct, () => performAction());
   clickBlur(dom.btnAerosol, () => performAerosol());
+  clickBlur(dom.btnSympt, () => { if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleSymptomPanel(); });
+  clickBlur(dom.btnCloseSympt, () => closeSymptomPanel());
+  if (dom.symptList) {
+    dom.symptList.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-symp]');
+      if (!b || b.disabled) return;
+      buySymptom(b.getAttribute('data-symp'));
+    });
+  }
+  if (dom.symptomPanel) dom.symptomPanel.addEventListener('click', (e) => { if (e.target === dom.symptomPanel) closeSymptomPanel(); });
   clickBlur(dom.btnFree, () => { if (!inFree()) { setGameMode('free'); openFreePanel(); } else toggleFreePanel(); });
   clickBlur(dom.btnCloseFree, () => closeFreePanel());
   if (dom.freeBody) {
@@ -644,11 +665,13 @@ function onKeyDown(e) {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;   // 面板输入框不触发热键
   if (c === 'Escape') {
     if (UI.freeOpen) { closeFreePanel(); return; }
+    if (UI.symptOpen) { closeSymptomPanel(); return; }
     if (UI.helpOpen) { closeHelp(); return; }
     if (UI.evolveOpen) { closeEvolve(); return; }
     return;
   }
   // v2.2 自由模式热键：P 面板 / Y 模式切换 / G 控制对象 / V 视角
+  if (c === 'KeyU') { if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleSymptomPanel(); return; }
   if (c === 'KeyP') { if (S.screen === 'playing' && !UI.endOpen && !UI.helpOpen) toggleFreePanel(); return; }
   if (c === 'KeyY') { if (S.screen === 'playing' && !UI.endOpen) toggleFreeMode(); return; }
   if (c === 'KeyG') { if (S.screen === 'playing' && !S.paused && !UI.endOpen) cycleControl(); return; }
@@ -950,7 +973,7 @@ function freeSpawn(kind) {
   const h = makeHumanInChunk(ch, hp, idx, state, hp.kind || '');
   if (state === 'exp') {
     if (featureUnlocked('zombieForm')) h.timer = rand(4, 7); else { h.timer = 0; h.carrier = true; }
-    h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
+    h.symp = symptomTier();   // v2.4：继承当前手动解锁的症状期
   }
   toast(kind === 'zombie' ? '🧟 已生成 1 名丧尸' : kind === 'exp' ? '🦠 已生成 1 名感染者（暴露者）' : kind === 'medic' ? '🩺 已生成 1 名医护人员' : '👤 已生成 1 名人类', 'gold');
   renderFreePanel();
@@ -1063,7 +1086,7 @@ function setTimeScale(ts) {
 function toggleFreePause() {
   if (!inFree()) return false;
   UI.freePaused = !UI.freePaused;
-  S.paused = UI.freePaused || UI.helpOpen || UI.evolveOpen;
+  S.paused = UI.freePaused || UI.helpOpen || UI.evolveOpen || UI.symptOpen;
   lastTime = performance.now();
   renderFreePanel(); updateHUD(true);
   return UI.freePaused;
@@ -1248,7 +1271,8 @@ function renderFreePanel() {
       <div class="fp-row fp-wrap">
         <button class="fp-btn danger" data-fa="del">🗑 删除最近单位</button>
         <button class="fp-btn danger" data-fa="clearspores">🧹 清空孢子</button>
-        <button class="fp-btn" data-fa="sympt">🤒 最近感染者症状+1</button>
+        <button class="fp-btn" data-fa="sympt">🧫 解锁下一期症状（手动）</button>
+        <button class="fp-btn danger" data-fa="symptreset">↩ 重置症状</button>
       </div>
       <p class="fp-note">生成会写入区块数据（重载区块也保留）；删除会同步区块数据并从场景移除，不复制实体。</p>
     </div>
@@ -1314,7 +1338,8 @@ function onFreePanelClick(e) {
   if (fa === 'spawn') { freeSpawn(b.getAttribute('data-v')); updateHUD(true); return; }
   if (fa === 'del') { freeDeleteNearest(); updateHUD(true); return; }
   if (fa === 'clearspores') { clearAllSpores(); toast('🧹 已清空所有寄生孢子', 'gold'); renderFreePanel(); return; }
-  if (fa === 'sympt') { bumpSymptomNear(); return; }
+  if (fa === 'sympt') { unlockNextSymptomTier(); return; }
+  if (fa === 'symptreset') { resetSymptoms(); return; }
   if (fa === 'feat') { setFeatureNode(b.getAttribute('data-id'), b.getAttribute('data-on') === '1'); return; }
   if (fa === 'disc') { setDiscoveryState(true, true); return; }
   if (fa === 'redisc') { setDiscoveryState(false, false); return; }
@@ -1845,9 +1870,8 @@ function exposeHuman(h, route, opts) {
   const baseLat = opts.latency !== undefined ? opts.latency : (route === 'water' ? 9.5 : route === 'network' ? 8.0 : route === 'animal' ? 7.0 : 6.5 * latencyMult());
   h.timer = opts.latency !== undefined ? baseLat : baseLat * rand(0.85, 1.15);
   h.target = null;
-  // v2.3：新感染者 —— 症状从 0 期（无症状潜伏）开始；incub = 潜伏期（丧尸化解锁时 = 转丧尸计时，否则携带者 30s×latencyMult）
-  h.symp = 0; h.sympT = 0; h.coughT = rand(0.6, 2.6); h.hospSeek = null; h.hospChk = 1.6; h.carrier = false;
-  h.incub = featureUnlocked('zombieForm') ? Math.max(1, h.timer) : SYMPTOM_INCUB_CARRIER * latencyMult();
+  // v2.4：症状已改为手动升级 —— 新感染者直接继承当前全局症状期（由已解锁的症状节点决定），不再按时间自动升级
+  h.symp = symptomTier(); h.sympT = 0; h.coughT = rand(0.8, 2.6); h.hospSeek = null; h.hospChk = 1.6; h.carrier = false; h.incub = 0;
   const mem = h.chunk && h.chunk.mem;
   if (mem) {
     mem.exposed++;
@@ -2025,36 +2049,41 @@ function escapeByBoat(h) {
   S.stats.fled = (S.stats.fled || 0) + 1;
   if (S.time - (W.lastFledToast || -99) > 8) { W.lastFledToast = S.time; toast('⛵ 有居民逃到海边乘船离开了！这个国家的人正在流失', 'warn'); }
 }
-/* ---------------- v2.3：症状升级 + 有症状者主动就医 ---------------- */
-// 每帧推进一名暴露者的症状：0 无症状 → 1 轻微咳嗽低热（小病，不去医院） → 2 高烧咳血（部分人决定去医院门诊） → 3 重症抽搐（必去医院）
-function updateSymptom(h, dt) {
-  if (!h || h.state !== 'exp') return 0;
-  h.sympT = (h.sympT || 0) + dt;
-  if (!(h.incub > 0)) h.incub = (featureUnlocked('zombieForm') && h.timer > 0) ? (h.timer + h.sympT) : (SYMPTOM_INCUB_CARRIER * latencyMult());
-  const st = symptomStageOf(h.sympT, h.incub);
-  const old = h.symp | 0;
-  if (st > old) {
-    h.symp = st;
-    if (h === W.ctlHuman) {
-      toast('🤒 症状升级 → ' + symptomName(st) + (st === 1 ? '（小病：不会去医院）' : st === 2 ? '（明显症状：部分人会去医院门诊）' : '（重症：一定去医院）'), st >= 2 ? 'warn' : '');
-    } else if (st >= 2 && S.time - (W.lastSympToast || -99) > 9 && Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z) < 90) {
-      W.lastSympToast = S.time;
-      toast('🤒 有感染者出现明显症状（' + symptomName(st) + '）' + (st >= 3 ? '——会去医院就诊' : ''), 'warn');
+/* ---------------- v2.4：手动症状升级 + 有症状者主动就医 ---------------- */
+// 全局症状期一变（玩家在「症状」面板解锁/锁定节点），把所有场上暴露者同步到新症状期
+function syncAllSymptoms(tier) {
+  if (tier === undefined) tier = symptomTier();
+  for (let i = 0; i < W.humans.length; i++) {
+    const h = W.humans[i];
+    if (h && h.alive && h.state === 'exp') {
+      if ((h.symp | 0) !== tier) h.symp = tier;
+      if (tier >= 2) h.hospChk = 0;
+      if (tier <= 1) h.hospSeek = null;
     }
   }
-  // 咳嗽/咳血粒子（只给玩家附近的人渲染，省性能）
-  if (st >= 1 && !h.indoor) {
-    if (h.coughT === undefined) h.coughT = rand(0.6, 2.6);
+}
+// 每帧推进一名暴露者：症状期 = 全局 symptomTier()（手动解锁的），并驱动咳嗽粒子 + 飞沫弱传播
+function updateSymptom(h, dt) {
+  if (!h || h.state !== 'exp') return 0;
+  const tier = symptomTier();
+  if ((h.symp | 0) !== tier) h.symp = tier;
+  if (tier >= 1 && !h.indoor) {
+    if (h.coughT === undefined) h.coughT = rand(0.8, 2.6);
     h.coughT -= dt;
     if (h.coughT <= 0) {
-      h.coughT = Math.max(0.8, rand(1.6, 3.6) - st * 0.35);
+      h.coughT = symptomCoughInt() * rand(0.85, 1.15);
       if (Math.abs(h.x - S.player.x) + Math.abs(h.z - S.player.z) < 55) {
         const fx = Math.sin(h.yaw), fz = Math.cos(h.yaw);
-        burstSparks(h.x + fx * 0.45, h.y + 1.45, h.z + fz * 0.45, st === 1 ? '#eef7f0' : st === 2 ? '#ffd0b0' : '#ff9a8a', st >= 3 ? 3 : 2, 0.9, 0.55, 0.35);
+        burstSparks(h.x + fx * 0.45, h.y + 1.45, h.z + fz * 0.45, tier <= 1 ? '#eef7f0' : tier === 2 ? '#ffd0b0' : '#ff9a8a', tier >= 3 ? 3 : 2, 0.9, 0.55, 0.35);
+      }
+      // 飞沫弱传播：只有解锁了症状（≥1 期）才会被动传染身边的人
+      if (Math.random() < symptomCoughProb()) {
+        const t = nearestSusHuman(h.x, h.z, symptomCoughRange());
+        if (t && t.alive && t.state === 'sus' && !t.indoor) exposeHuman(t, 'cough', { latency: 6.5 * latencyMult() });
       }
     }
   }
-  return st;
+  return tier;
 }
 function nearestHospitalTo(x, z, range) {
   let best = null, bd = (range || SYMPTOM_HOSP_RANGE) * (range || SYMPTOM_HOSP_RANGE);
@@ -2084,8 +2113,8 @@ function updateHospSeek(h, dt) {
   if (st >= 2 && h.hospChk <= 0) {
     h.hospChk = 1.6;
     if (!h.hospSeek) {
-      // 0~1 期（无症状/轻微咳嗽）绝不去医院；2 期每次 34% 概率考虑去门诊；3 期重症必去
-      if (st >= 3 || Math.random() < 0.34) {
+      // 0~1 期（无症状/轻症咳嗽）绝不去医院；2 期高烧咳血每次按概率考虑去门诊（基础 34%，皮疹 50%）；3 期重症必去
+      if (st >= 3 || Math.random() < symptomSeekProb()) {
         const hp = nearestHospitalTo(h.x, h.z, SYMPTOM_HOSP_RANGE);
         if (hp) {
           const zr = hp.zone || 5;
@@ -2097,30 +2126,46 @@ function updateHospSeek(h, dt) {
   }
   return !!(h.hospSeek && st >= 2);
 }
-// 沙盒：指定暴露者症状升一级
-function bumpSymptom(h) {
-  if (!h || h.state !== 'exp') return null;
-  if (!(h.incub > 0)) h.incub = featureUnlocked('zombieForm') && h.timer > 0 ? h.timer : SYMPTOM_INCUB_CARRIER * latencyMult();
-  const cur = h.symp | 0;
-  if (cur >= 3) { toast('🤒 该感染者已是重症（3 期）', ''); return h; }
-  h.sympT = symptomThreshold(cur + 1, h.incub) + 0.05;
-  if (cur + 1 >= 2) h.hospChk = 0;
-  updateSymptom(h, 0.0001);
-  return h;
+// 症状面板：花 DNA 手动解锁一个症状节点
+function sympCanUnlock(id) { const d = SYMPTOM_MAP[id]; if (!d || symptomHas(id)) return false; return d.req.every(r => symptomHas(r)); }
+function buySymptom(id) {
+  const d = SYMPTOM_MAP[id]; if (!d || symptomHas(id)) return false;
+  if (!sympCanUnlock(id)) { toast('🔒 先解锁前置症状：' + d.req.map(r => SYMPTOM_MAP[r].name).join('、'), 'warn'); return false; }
+  if (S.energy < d.cost) { toast('🧬 DNA 不足：' + d.name + ' 需要 ' + d.cost + ' DNA', 'warn'); return false; }
+  S.energy -= d.cost; S.stats.dnaSpent += d.cost;
+  if (!S.symptoms) S.symptoms = emptySymptoms();
+  S.symptoms[id] = true;
+  const tier = symptomTier(); syncAllSymptoms(tier);
+  const P = S.player; const gy = Math.max(terrainHeight(P.x, P.z) + 0.4, 0.4);
+  burstSparks(P.x, P.y + 0.4, P.z, '#ff8fb0', 16, 4.0, 0.8, -0.2);
+  spawnRing(P.x, Math.max(gy, P.y - 0.8), P.z, '#ff8fb0', 5.5, 0.75);
+  toast('🧫 症状升级：' + d.name + ' → 全体现有感染者进入「' + symptomName(tier) + '」' + (tier >= 2 ? '（会有人去医院了！）' : tier === 1 ? '（小病，不会去医院）' : ''), 'gold');
+  pulseEnergy(); saveGame(); renderSymptomPanel(); updateHUD(true); UI.lastActionKey = ''; UI.lastGuide = '';
+  return true;
 }
-function bumpSymptomNear() {
-  const a = camAnchorPos();
-  let best = null, bd = 1e18;
-  for (const h of W.humans) {
-    if (!h.alive || h.state !== 'exp') continue;
-    const d = (h.x - a.x) * (h.x - a.x) + (h.z - a.z) * (h.z - a.z);
-    if (d < bd) { bd = d; best = h; }
-  }
-  if (!best) { toast('🤒 附近没有感染者：先用「🦠＋ 感染者」生成一个', 'warn'); return null; }
-  const r = bumpSymptom(best);
-  toast('🤒 最近感染者症状 → ' + symptomName(r.symp | 0), 'gold');
-  renderFreePanel(); updateHUD(true);
-  return r;
+// 自由模式沙盒：直接解锁/锁定症状节点（不花 DNA；解锁时自动补齐前置）
+function setSympNode(id, on) {
+  const d = SYMPTOM_MAP[id]; if (!d) return false;
+  if (!S.symptoms) S.symptoms = emptySymptoms();
+  on = !!on;
+  if (on && !d.req.every(r => S.symptoms[r])) { for (const r of d.req) S.symptoms[r] = true; }
+  S.symptoms[id] = on;
+  const tier = symptomTier(); syncAllSymptoms(tier);
+  toast('🧫 症状「' + d.name + '」已' + (on ? '解锁' : '锁定') + ' · 当前 ' + tier + ' 期 ' + symptomName(tier), 'gold');
+  UI.lastActionKey = ''; UI.lastGuide = '';
+  renderSymptomPanel(); renderFreePanel(); updateHUD(true); saveGame();
+  return true;
+}
+function resetSymptoms() {
+  S.symptoms = emptySymptoms(); syncAllSymptoms(0);
+  toast('🧫 已重置全部症状（回到 0 期无症状潜伏）', 'gold');
+  renderSymptomPanel(); renderFreePanel(); updateHUD(true); saveGame();
+}
+function unlockNextSymptomTier() {   // 自由面板：沿主干解锁下一期（免费）
+  const chain = ['cough', 'fever', 'hemo', 'seizure'];
+  for (const id of chain) if (!symptomHas(id)) return setSympNode(id, true);
+  toast('🧫 主干症状已全部解锁（分支还有「全身皮疹」「昏迷衰竭」可点）', '');
+  return null;
 }
 
 function updateHumans(dt) {
@@ -2177,11 +2222,11 @@ function updateHumans(dt) {
         if (h.timer > 0) h.timer = 0;
         h.carrier = true;
       } else {
-        h.timer -= dt;
+        h.timer -= dt * (symptomHas('coma') ? 1.3 : 1);   // v2.4：昏迷衰竭 → 丧尸化计时加快 30%
         if (h.timer <= 0) { turnZombie(h); continue; }
       }
       if (h.cureT > 0 && h.cureT < 5) h.cureT = Math.max(0, h.cureT - dt * 0.12);
-      // v2.3：症状升级（无症状 → 咳嗽低热 → 高烧咳血 → 重症）；只有明显症状（≥2 期）才可能去医院，重症必去
+      // v2.4：症状期来自手动解锁的症状节点；只有发病期（≥2 期）才可能去医院，重症（3 期）必去
       updateSymptom(h, dt);
       const seeking = updateHospSeek(h, dt);
       if (seeking && h.hospSeek) {
@@ -2213,7 +2258,7 @@ function updateHumans(dt) {
           if (Math.random() < 0.35) burstSparks(best.x, best.y + 1.3, best.z, '#9ff5d0', 2, 1.8, 0.5, 0.5);
           if (best.cureT >= 5.0 && best.state === 'exp') {
             best.state = 'sus'; best.timer = 0; best.cureT = 0; best.target = null; best.flee = true; best.fleeT = 4.0; best.threatT = 0; best.hideIdx = -1;
-            best.symp = 0; best.sympT = 0; best.incub = 0; best.hospSeek = null; best.coughT = 0;   // v2.3：治愈后症状清零
+            best.symp = 0; best.sympT = 0; best.incub = 0; best.hospSeek = null; best.coughT = 0;   // v2.4：治愈后症状清零（再感染时重新继承全局症状期）
             const m2 = best.chunk && best.chunk.mem; if (m2) m2.exposed = Math.max(0, m2.exposed - 1);
             S.stats.cured = (S.stats.cured || 0) + 1;
             spawnRing(best.x, best.y + 0.6, best.z, '#9ff5d0', 4.2, 0.7);
@@ -3141,6 +3186,14 @@ function updateHUD() {
     if (lv < def.max && S.energy >= def.costs[lv]) { anyBuy = true; break; }
   }
   if (dom.evolveDot) dom.evolveDot.classList.toggle('hidden', !anyBuy || UI.evolveOpen);
+  // v2.4：症状按钮 —— 显示当前手动症状期，有可解锁节点时亮起提示点
+  if (dom.symptLabel) setText(dom.symptLabel, '症状 ' + symptomTier() + '期');
+  if (dom.btnSympt) {
+    dom.btnSympt.classList.toggle('on', symptomTier() > 0);
+    let canSymp = false;
+    for (let i = 0; i < SYMPTOM_TREE.length && !canSymp; i++) { const d = SYMPTOM_TREE[i]; if (!symptomHas(d.id) && d.req.every(r => symptomHas(r)) && S.energy >= d.cost) canSymp = true; }
+    dom.btnSympt.classList.toggle('can-buy', canSymp && !UI.symptOpen);
+  }
 
   // 环境标签
   if (dom.envTag) {
@@ -3185,6 +3238,7 @@ function toast(text, cls) {
 /* ---------------- 进化面板 ---------------- */
 function openEvolve() {
   if (S.screen !== 'playing' || UI.endOpen || UI.helpOpen) return;
+  if (UI.symptOpen) { UI.symptOpen = false; if (dom.symptomPanel) dom.symptomPanel.classList.add('hidden'); }
   UI.evolveOpen = true; S.paused = true;
   releaseInputs();
   if (dom.evolvePanel) dom.evolvePanel.classList.remove('hidden');
@@ -3194,12 +3248,68 @@ function closeEvolve() {
   if (!UI.evolveOpen) return;
   UI.evolveOpen = false;
   if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden');
-  S.paused = UI.helpOpen || UI.freePaused;
+  S.paused = UI.helpOpen || UI.freePaused || UI.symptOpen;
   lastTime = performance.now();
   saveGame();
   updateHUD();
 }
 function toggleEvolve() { if (UI.evolveOpen) closeEvolve(); else openEvolve(); }
+/* ---------------- v2.4：症状升级面板（手动 · 花 DNA 点症状树） ---------------- */
+function openSymptomPanel() {
+  if (S.screen !== 'playing' || UI.endOpen || UI.helpOpen) return;
+  if (UI.evolveOpen) { UI.evolveOpen = false; if (dom.evolvePanel) dom.evolvePanel.classList.add('hidden'); }
+  UI.symptOpen = true; S.paused = true;
+  releaseInputs();
+  if (dom.symptomPanel) dom.symptomPanel.classList.remove('hidden');
+  renderSymptomPanel();
+}
+function closeSymptomPanel() {
+  if (!UI.symptOpen) return;
+  UI.symptOpen = false;
+  if (dom.symptomPanel) dom.symptomPanel.classList.add('hidden');
+  S.paused = UI.helpOpen || UI.freePaused || UI.evolveOpen;
+  lastTime = performance.now();
+  saveGame();
+  updateHUD();
+}
+function toggleSymptomPanel() { if (UI.symptOpen) closeSymptomPanel(); else openSymptomPanel(); }
+function renderSymptomPanel() {
+  if (!dom.symptList) return;
+  setText(dom.sympDna, S.energy);
+  const tier = symptomTier();
+  if (dom.sympTier) dom.sympTier.textContent = tier + ' 期 · ' + symptomName(tier);
+  const sc = dom.symptList.scrollTop;
+  let html = '';
+  const tierTitle = ['', '轻症期', '发病期', '重症期'];
+  const tierRisk = ['', '轻症 · 照常活动，不去医院', '明显症状 · 1/3~1/2 患者去医院门诊', '重症 · 必定去医院就诊'];
+  const tierCls = ['', 'low', 'mid', 'high'];
+  for (let t = 1; t <= 3; t++) {
+    html += '<div class="symp-head"><span class="symp-tier">' + t + ' 期 · ' + tierTitle[t] + (tier >= t ? '（已达成）' : '') + '</span><span class="symp-risk ' + tierCls[t] + '">' + tierRisk[t] + '</span></div>';
+    for (let k = 0; k < SYMPTOM_TREE.length; k++) {
+      const d = SYMPTOM_TREE[k]; if (d.tier !== t) continue;
+      const owned = symptomHas(d.id), canReq = d.req.every(r => symptomHas(r)), can = !owned && canReq && S.energy >= d.cost;
+      let btn;
+      if (owned) btn = '<button class="upg-btn" disabled>已解锁</button>';
+      else if (!canReq) btn = '<button class="upg-btn" disabled>需前置<small>' + d.cost + ' DNA</small></button>';
+      else btn = '<button class="upg-btn ' + (can ? 'can' : '') + '" data-symp="' + d.id + '" ' + (can ? '' : 'disabled') + '>' + (can ? '升级' : 'DNA 不足') + '<small>' + d.cost + ' DNA</small></button>';
+      html += '<div class="upg ' + (owned ? 'maxed' : '') + '">' +
+        '<div class="upg-ico">' + d.icon + '</div>' +
+        '<div class="upg-body">' +
+        '<div class="upg-top"><span class="upg-name">' + d.name + '</span><span class="upg-cat ' + (t >= 2 ? 'surv' : '') + '">' + tierTitle[t] + '</span>' +
+        (d.req.length ? '<span class="pips"><span class="symp-req">前置：' + d.req.map(r => SYMPTOM_MAP[r].name).join('、') + '</span></span>' : '') + '</div>' +
+        '<div class="upg-desc">' + d.desc + '</div>' +
+        (owned ? '<div class="upg-max">✓ 已解锁 · 所有感染者已生效</div>'
+               : !canReq ? '<div class="upg-next">🔒 先解锁前置症状</div>'
+               : can ? '<div class="upg-next">可解锁：花 ' + d.cost + ' DNA 手动升级</div>'
+               : '<div class="upg-next">🧬 还差 ' + (d.cost - S.energy) + ' DNA</div>') +
+        '</div>' + btn + '</div>';
+    }
+  }
+  dom.symptList.innerHTML = html;
+  dom.symptList.scrollTop = sc;
+  UI.lastActionKey = '';
+}
+
 function renderEvolve() {
   if (!dom.upgradeList) return;
   setText(dom.evoDna, S.energy);
@@ -3260,7 +3370,7 @@ function closeHelp() {
   if (!UI.helpOpen) return;
   UI.helpOpen = false;
   if (dom.helpModal) dom.helpModal.classList.add('hidden');
-  if (S.screen === 'playing') { S.paused = UI.evolveOpen || UI.helpOpen || UI.freePaused; lastTime = performance.now(); }
+  if (S.screen === 'playing') { S.paused = UI.evolveOpen || UI.helpOpen || UI.freePaused || UI.symptOpen; lastTime = performance.now(); }
 }
 
 /* =========================================================================
