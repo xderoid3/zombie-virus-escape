@@ -14,6 +14,21 @@
 - **胜利条件**：累计感染 ≥ 30 且海拔 ≥ 120m → 破界逃逸（可进入无尽模式）。
 - **本地存档**：每 4 秒自动写入 localStorage，刷新/重开可读档继续。
 
+## v2.5 新增（逻辑梳理：未知阶段 / 医院回避 / 解药两阶段）
+- **未知阶段（`virusDiscovered=false`）人类完全无察觉**：
+  - 居民（`updateSusFlee`）不再因为附近有感染者/丧尸而逃跑、躲进民宅、逃到海边乘船 —— 直接返回只做闲逛（`threatT` 保持、清掉残留 `flee/hideIdx/boat`）。
+  - 医护人员（`updateHumans` 的 `medic` 分支）不再追着暴露者治疗，只正常巡诊（`medTarget=null`）。
+  - 只有在 `triggerVirusDiscovery()` 之后才进入「防疫状态」：居民逃跑/躲屋/乘船、医护戴面罩（`aerosolShield`）并开始救人、解药研发启动。
+- **没点症状树就不会去医院**：0~1 期（无症状/轻症）感染者 `updateHospSeek` 永不产生 `hospSeek`；`updateSymptom` 每帧检查若其身处医院区域会把闲逛目标设到区域外 4m；`pickWanderTarget` 为 <2 期且无 `hospSeek` 的感染者过滤掉落在医院区域内的闲逛点。受控人类（自由模式）不受此限制。
+- **解药两阶段（研究 → 开发）**：`config.js` 新增 `CURE_RESEARCH_END=50 / CURE_PHASES / curePhaseOf(cure, discovered, research) / curePhasePct(cure)`；`S.curePhase = 'none' | 'research' | 'development' | 'done'`（存档写入并由 `curePhaseOf` 还原，旧档按 cure 推导）。
+  - 总进度 `S.cure` 0→50 为**研究阶段**（阶段内 0→100%，HUD `🔬 研究 N%`，进度条按阶段百分比显示）；
+  - 到 50（研究 100%）自动切到**开发阶段**（临床试验/量产，阶段内 0→100%，HUD `💉 开发 N%`，行加 `.dev` 样式），弹横幅「🔬 解药研究完成 → 进入「开发阶段」」+ toast，`saveGame()`；
+  - 到 100（开发 100%）→ `cureDefeat()`（`curePhase='done'`，结算文案写明研究+开发两阶段）；无尽模式 `hasEscaped` 后两阶段都冻结。
+  - 速率：`cureRatePerSec()` 研究 `(0.045+0.0105×pool)×(1−0.72×min(1,感染/160))×(1+0.05×本地医护)`，开发 `(0.030+0.0075×pool)×(1−0.82×min(1,感染/200))×(1+0.04×本地医护)`，无尽再 ×(1+0.2×波次)；发现/关闭研究时返回 0。
+  - 阶段内节点提示：研究 50% / 研究 85%+ / 开发过半（横幅）；`cureDefeat` 结算说明两阶段完成。
+- **HUD / 文案 / 沙盒**：`updateHUD` 解药条改两阶段显示（图标 🔬/💉、文本 `研究N%`/`开发N%`/`完成`、`title` 说明、`未发现`/`已暂停`）；`curePhaseLabel()` 用于自由面板与提示条；`state()` 新增 `curePhase / cureResearch / cureDev / cureLabel`；`setCureProgress()/setDiscoveryState()` 同步阶段；`__ZV__` 新增 `curePhaseLabel / curePhasePct / CURE_RESEARCH_END`；`index.html` 帮助文案更新「未知阶段」「两阶段解药」。
+- **测试证据**：`testshots/v25.py` 10/10 PASS（未知阶段 30s 有感染者混人群：0 次逃跑/躲屋/乘船、医护 cureT=0；0 期感染者 400 次闲逛 0 次选到医院区域、硬塞进医院被劝出、12s 无 hospSeek 不触发发现；发现后居民逃跑躲屋 + 医护治愈 +1；研究阶段 HUD/百分比；跨 50 进开发阶段横幅/HUD/样式；开发速率更慢且随感染下降；开发 100% 人类胜利；无尽开发阶段逃脱冻结；存档/沙盒 setCureProgress/setDiscoveryState）；回归：`smoke.py` 38/38、`v2.py` 40/40、`v3.py` 19/19、`v4.py` 25/25、`v5.py` 16/16、`v5m.py` 4/4、`mobile.py` 10/10。
+
 ## v2.4 新增（手动症状升级 UI —— 替换 v2.3 的潜伏期自动升级）
 > v2.3 的「按潜伏期比例自动升级症状」已全部移除（`SYMPTOM_LEV / SYMPTOM_INCUB_CARRIER / symptomStageOf / symptomThreshold / bumpSymptom` 删除）。症状现在像《瘟疫公司》一样，**由玩家花 DNA 在症状面板里手动点节点解锁**，不会随时间自动升级。
 
@@ -97,6 +112,7 @@
 直接双击 `index.html`，或 `python3 -m http.server 8765` 后访问 `http://127.0.0.1:8765/`。
 
 ## 版本
+v2.5（逻辑梳理：未发现阶段人类无察觉 —— 不逃跑/不躲屋/医护不救人；没点症状树的感染者不去医院、绕开医院区域；解药改为「研究阶段 0→100% → 开发阶段 0→100%」两段，开发完才人类胜利）——在 v2.4 基础上修正，存档向下兼容（curePhase 按 cure 推导）。
 v2.4（手动症状升级 UI：花 DNA 在症状面板点 6 个症状节点，症状期=已解锁最高期；轻症不就医、发病期 34%/50% 概率就医、重症必就医并触发病毒发现）——替换 v2.3 的潜伏期自动升级，存档向下兼容（旧档 symptoms 视为全未解锁）。
 v2.3（症状升级：潜伏无症状 → 轻微咳嗽低热 → 高烧咳血 → 重症抽搐；轻症不就医不暴露，明显症状/重症才主动去医院并被检测出病毒）——在 v2.2 基础上叠加，存档向下兼容。
 v2.2（自由模式沙盒 / 双视角控制：控制对象与视角切换、输入隔离、时间/实体/进化/发现状态/规则开关面板）——在 v2.1 基础上叠加，存档向下兼容。

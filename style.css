@@ -59,7 +59,9 @@ em{font-style:normal;display:inline-block;padding:0 5px;border-radius:4px;backgr
 .bar.cure{height:6px;flex:1}
 .bar.cure i{background:linear-gradient(90deg,#37c8ff,#7d8bff)}
 .bar.cure.hot i{background:linear-gradient(90deg,#ffb03d,#ff3d7a);animation:lowHp .5s infinite alternate}
-.cure-row b{min-width:30px;text-align:right;color:#cdefff;font-size:10.5px}
+.cure-row b{min-width:50px;text-align:right;color:#cdefff;font-size:10.5px}
+.cure-row.dev b{color:#ffd98a}
+.cure-row.done b{color:#9ff5d0}
 .cure-row.hot b{color:#ffc2c2}
 .cure-row.undiscovered{color:#8fa3ab}
 .cure-row.undiscovered .cure-ico{filter:grayscale(1);opacity:.55}
@@ -521,7 +523,7 @@ body.touch .prompt-action{font-size:12px;padding:5px 11px}
   .tr-btns{flex-wrap:wrap;justify-content:flex-end;max-width:132px;gap:5px}
   .btn-top.tele,.btn-top.speed{padding:7px 8px;font-size:11px}
   .cure-row{margin-top:5px;font-size:9px}
-  .cure-row b{min-width:26px;font-size:9px}
+  .cure-row b{min-width:44px;font-size:9px}
   .bar.cure{height:5px}
   .chip.country{font-size:9.5px;padding:3px 6px;max-width:96px}
 }

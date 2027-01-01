@@ -2,7 +2,7 @@
 /* =========================================================================
  * 丧尸病毒：无限逃逸 — 配置 / 状态 / 噪声地形 / 升级表 / 区块数据
  * ========================================================================= */
-const VERSION = '2.4';
+const VERSION = '2.5';
 const SAVE_KEY = 'zombie-virus-infinite.save.v1';
 const ENDLESS_KEY = 'zombie-virus-infinite.endless.best.v1';
 const ATTRACT_SEED = 20261230;
@@ -203,7 +203,7 @@ const S = {
   noDnaWarnAt: -99,
   seedId: 0,
   // ---- v2.0 ----
-  cure: 0, cureStage: 0, lastCureToast: -99,
+  cure: 0, cureStage: 0, curePhase: 'none', lastCureToast: -99,
   // ---- v2.1：特征锁定 / 医院发现链 / 解药研究默认关闭 ----
   features: {}, virusDiscovered: false, researchUnlocked: false, discoveredAt: null, discoveredBy: '',
   // ---- v2.4：手动症状升级（6 个症状节点，默认全部未解锁）----
@@ -377,6 +377,21 @@ function symptomSeekProb() { return symptomHas('rash') ? 0.50 : 0.34; }
 function symptomCoughInt() { return symptomHas('fever') ? 5.0 : 6.5; }
 function symptomCoughProb() { return Math.min(0.6, 0.14 + (symptomHas('fever') ? 0.10 : 0) + (symptomHas('rash') ? 0.08 : 0) + (symptomHas('hemo') ? 0.08 : 0)); }
 function symptomCoughRange() { return 8 + (symptomHas('fever') ? 1 : 0) + (symptomHas('rash') ? 1 : 0); }
+/* ---------------- v2.5：解药两阶段（研究 → 开发） ---------------- */
+// 总进度 S.cure 0~100：0~50 为「研究阶段」（阶段内 0→100%），50~100 为「开发阶段」（阶段内 0→100%，临床试验/量产），100 = 人类胜利
+const CURE_RESEARCH_END = 50;
+const CURE_PHASES = { none: '未发现', research: '研究阶段', development: '开发阶段', done: '已量产' };
+function curePhaseOf(cure, discovered, research) {
+  if (!discovered || !research) return 'none';
+  const cv = clamp(cure || 0, 0, 100);
+  if (cv >= 100) return 'done';
+  return cv >= CURE_RESEARCH_END ? 'development' : 'research';
+}
+function curePhasePct(cure) {   // 当前阶段内部进度 0~100
+  const cv = clamp(cure || 0, 0, 100);
+  if (cv <= CURE_RESEARCH_END) return cv / CURE_RESEARCH_END * 100;
+  return (cv - CURE_RESEARCH_END) / (100 - CURE_RESEARCH_END) * 100;
+}
 function airCost() { return up('air') >= 2 ? 8 : 10; }
 function airCdMax() { return up('air') >= 2 ? 5 : 7; }
 function airRadius() { return up('air') >= 2 ? 22 : 14; }
